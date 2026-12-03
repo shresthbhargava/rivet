@@ -4,6 +4,10 @@ Rivet has made no release. Versions below 1.0 carry no compatibility promise.
 
 ## [Unreleased]
 
+### Added (remainder)
+
+- The `%` operator, with the precedence of `*` and `/`.
+
 ### Added (budgets)
 
 - `rivet run --max-steps <N>` limits function calls plus loop passes. No limit by

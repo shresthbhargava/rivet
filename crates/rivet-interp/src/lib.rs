@@ -224,7 +224,14 @@ fn binary(
         BinaryOpKind::Sub => integer(a.checked_sub(b), ty, "subtraction", span),
         BinaryOpKind::Mul => integer(a.checked_mul(b), ty, "multiplication", span),
         BinaryOpKind::Div if b == 0 => Err(error(span, "division by zero")),
+        BinaryOpKind::Rem if b == 0 => Err(error(span, "remainder by zero")),
         BinaryOpKind::Div => integer(a.checked_div(b), ty, "division", span),
+        // Values are held as i64, where `checked_rem` cannot see that the i32
+        // quotient overflows.
+        BinaryOpKind::Rem if ty == Type::I32 && a == i64::from(i32::MIN) && b == -1 => {
+            Err(error(span, "i32 overflow in remainder"))
+        }
+        BinaryOpKind::Rem => integer(a.checked_rem(b), ty, "remainder", span),
         BinaryOpKind::Less => Ok(Value::Bool(a < b)),
         BinaryOpKind::Greater => Ok(Value::Bool(a > b)),
         BinaryOpKind::LessEq => Ok(Value::Bool(a <= b)),

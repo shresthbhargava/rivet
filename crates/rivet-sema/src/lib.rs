@@ -658,7 +658,11 @@ fn always_returns(statements: &[ast::Stmt]) -> bool {
 fn is_arithmetic(op: BinaryOpKind) -> bool {
     matches!(
         op,
-        BinaryOpKind::Add | BinaryOpKind::Sub | BinaryOpKind::Mul | BinaryOpKind::Div
+        BinaryOpKind::Add
+            | BinaryOpKind::Sub
+            | BinaryOpKind::Mul
+            | BinaryOpKind::Div
+            | BinaryOpKind::Rem
     )
 }
 
@@ -668,6 +672,7 @@ fn symbol(op: BinaryOpKind) -> &'static str {
         BinaryOpKind::Sub => "-",
         BinaryOpKind::Mul => "*",
         BinaryOpKind::Div => "/",
+        BinaryOpKind::Rem => "%",
         BinaryOpKind::Eq => "==",
         BinaryOpKind::NotEq => "!=",
         BinaryOpKind::Less => "<",

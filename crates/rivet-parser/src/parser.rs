@@ -577,6 +577,7 @@ impl Parser {
             let kind = match self.peek().kind {
                 TokenKind::Star => BinaryOpKind::Mul,
                 TokenKind::Slash => BinaryOpKind::Div,
+                TokenKind::Percent => BinaryOpKind::Rem,
                 _ => break,
             };
             if !self.can_continue() {
@@ -793,6 +794,7 @@ fn starts_continuation(kind: &TokenKind) -> bool {
         Plus | Minus
             | Star
             | Slash
+            | Percent
             | EqualsEquals
             | BangEquals
             | Less

@@ -351,3 +351,33 @@ fn the_deepest_accepted_programs_check_and_run() {
         .join()
         .unwrap();
 }
+
+#[test]
+fn remainder_overflow_is_an_error_for_i32() {
+    fails_at_runtime(
+        "print -2147483648 % -1",
+        "-2147483648 % -1",
+        "i32 overflow in remainder",
+    );
+}
+
+#[test]
+fn remainder() {
+    prints(
+        "print 7 % 2\nprint -7 % 2\nprint 7 % -2\nprint 1 + 7 % 4 * 2",
+        "1\n-1\n1\n7\n",
+    );
+    prints("let a: i64 = 5000000001\nprint a % 2", "1\n");
+    fails_at_runtime("print 5 % 0", "5 % 0", "remainder by zero");
+    fails_at_runtime(
+        "let a: i64 = -9223372036854775807 - 1\nprint a % -1",
+        "a % -1",
+        "i64 overflow in remainder",
+    );
+    rejects(
+        "print true % false",
+        Category::Type,
+        "true % false",
+        "'%' does not work on bool",
+    );
+}

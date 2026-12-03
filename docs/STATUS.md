@@ -61,7 +61,7 @@ type      = IDENT ;
 
 expr      = additive { ( "==" | "!=" | "<" | ">" | "<=" | ">=" ) additive } ;
 additive  = term    { ( "+" | "-" ) term } ;
-term      = unary   { ( "*" | "/" ) unary } ;
+term      = unary   { ( "*" | "/" | "%" ) unary } ;
 unary     = "-" unary | primary ;
 primary   = INTEGER | STRING | "true" | "false"
           | IDENT [ "." IDENT ]

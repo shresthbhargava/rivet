@@ -125,7 +125,7 @@ impl Lexer {
                 '+' => self.single_char_token(TokenKind::Plus),
                 '*' => self.single_char_token(TokenKind::Star),
                 '/' => self.single_char_token(TokenKind::Slash),
-
+                '%' => self.single_char_token(TokenKind::Percent),
                 // - or ->
                 '-' => {
                     self.advance();

@@ -175,6 +175,7 @@ pub enum BinaryOpKind {
     Sub,
     Mul,
     Div,
+    Rem,
     Eq,
     NotEq,
     Less,

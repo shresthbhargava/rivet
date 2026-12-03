@@ -117,7 +117,7 @@ The smallest `i64` cannot be written as a literal.
 | Operator | Operands | Result |
 |---|---|---|
 | `-x` | `i32` or `i64` | same type |
-| `+ - * /` | two of the same integer type | that type |
+| `+ - * / %` | two of the same integer type | that type |
 | `< > <= >=` | two of the same integer type | `bool` |
 | `== !=` | two of the same type: integer, `bool` or `string` | `bool` |
 
@@ -135,10 +135,13 @@ Member access (`a.b`) is an error, because no value has fields.
 
 - Statements run in order. Operands and arguments are evaluated left to right.
 - A program runs only if it passes every static check.
-- Arithmetic that leaves the range of its type, and division by zero, stop the
-  program with `error[runtime]`. Output already printed remains. This is the
+- Arithmetic that leaves the range of its type, division by zero and remainder
+  by zero stop the program with `error[runtime]`. Output already printed remains. This is the
   same in debug and release builds.
-- Division truncates toward zero.
+- Division truncates toward zero. `%` gives the matching remainder, which has
+  the sign of the left operand: `-7 % 2` is `-1`.
+- The smallest value of a type `% -1` is an overflow, as for `/`, although the
+  remainder itself would be zero.
 - A program has no access to files, the network, the clock or randomness, so the
   same program always produces the same result.
 - At most 10000 calls may be active at once, and their variables and pending
