@@ -1,8 +1,8 @@
-/// AST node types for the Rivet programming language.
-///
-/// The AST (Abstract Syntax Tree) is the structured representation of a program.
-/// The parser produces this from the token stream. Later, the interpreter
-/// walks this tree to execute the program.
+//! AST node types for the Rivet programming language.
+//!
+//! The AST (Abstract Syntax Tree) is the structured representation of a program.
+//! The parser produces this from the token stream. Later, the interpreter
+//! walks this tree to execute the program.
 
 // ==========================================================================
 // PROGRAM
@@ -45,7 +45,7 @@ pub struct PrintStmt {
     pub value: Expr,
 }
 
-/// agent researcher { tools = [...], budget { ... }, capabilities = [...] }
+/// agent researcher { tools = [...] budget = { ... } capabilities = [...] }
 #[derive(Debug, Clone, PartialEq)]
 pub struct AgentDecl {
     pub name: String,
@@ -54,7 +54,7 @@ pub struct AgentDecl {
     pub capabilities: Vec<String>,
 }
 
-/// budget { time = 30s, tool_calls = 10 }
+/// budget = { time = 30s tool_calls = 10 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct Budget {
     pub time_secs: Option<u64>,

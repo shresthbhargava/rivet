@@ -4,5 +4,11 @@ version = "0.1.0"
 edition = "2021"
 description = "CLI for the Rivet AI-native programming language"
 
+[[bin]]
+name = "rivet"
+path = "src/main.rs"
+
 [dependencies]
+rivet-lexer = { path = "../rivet-lexer" }
+rivet-parser = { path = "../rivet-parser" }
 clap = { version = "4", features = ["derive"] }

@@ -1,7 +1,6 @@
 use crate::token::{Span, Token, TokenKind};
 
 /// Errors produced during lexical analysis.
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LexError {
     pub message: String,
@@ -14,7 +13,6 @@ pub struct LexError {
 /// CONCEPT: The lexer maintains position state (where are we in the source?)
 /// and advances character by character, classifying each piece of text
 /// into a token.
-
 pub struct Lexer {
     /// The source code as a vector of characters.
     /// CONCEPT: We use Vec<char> instead of &str because Vec allows
@@ -23,13 +21,16 @@ pub struct Lexer {
     /// the middle of a multi-byte character. Vec<char> avoids this.
     chars: Vec<char>,
 
-    /// Current position in the chars vector (0-indexed byte offset).
+    /// Current position in the chars vector (a character index).
     position: usize,
+
+    /// Byte offset of `position` in the original source. Spans use this.
+    offset: usize,
 
     /// Current line number (1-indexed, for error messages).
     line: usize,
 
-    /// Current column number (1-indexed, for error messages).
+    /// Current column number (1-indexed, counted in characters).
     column: usize,
 }
 
@@ -38,8 +39,19 @@ impl Lexer {
         Lexer {
             chars: source.chars().collect(),
             position: 0,
+            offset: 0,
             line: 1,
             column: 1,
+        }
+    }
+
+    /// Skips a UTF-8 byte-order mark at the very start of the file. It counts
+    /// toward byte offsets, so spans still index into the source, but not
+    /// toward columns.
+    fn skip_byte_order_mark(&mut self) {
+        if self.position == 0 && self.peek() == Some(&'\u{feff}') {
+            self.position += 1;
+            self.offset += '\u{feff}'.len_utf8();
         }
     }
 
@@ -60,6 +72,7 @@ impl Lexer {
         let ch = self.chars.get(self.position).copied();
         if let Some(c) = ch {
             self.position += 1;
+            self.offset += c.len_utf8();
             if c == '\n' {
                 self.line += 1;
                 self.column = 1;
@@ -73,8 +86,8 @@ impl Lexer {
     /// Creates a span for a token that starts at the current position.
     fn start_span(&self) -> Span {
         Span {
-            start: self.position,
-            end: self.position,
+            start: self.offset,
+            end: self.offset,
             line: self.line,
             column: self.column,
         }
@@ -83,10 +96,11 @@ impl Lexer {
     /// Main entry point: scan all source and produce a token list.
     pub fn tokenize(&mut self) -> Result<Vec<Token>, LexError> {
         let mut tokens = Vec::new();
+        self.skip_byte_order_mark();
 
         loop {
             // Skip whitespace and comments before each token
-            self.skip_whitespace_and_comments();
+            let newline_before = self.skip_whitespace_and_comments();
 
             let start_span = self.start_span();
 
@@ -94,12 +108,16 @@ impl Lexer {
                 Some(&c) => c,
                 None => {
                     // End of source — emit EOF
-                    tokens.push(Token::eof(self.line, self.column));
+                    let mut eof = Token::eof(self.line, self.column);
+                    eof.span.start = self.offset;
+                    eof.span.end = self.offset;
+                    eof.newline_before = newline_before;
+                    tokens.push(eof);
                     break;
                 }
             };
 
-            let token = match ch {
+            let mut token = match ch {
                 // Single-character delimiters
                 '(' => self.single_char_token(TokenKind::LeftParen, &start_span),
                 ')' => self.single_char_token(TokenKind::RightParen, &start_span),
@@ -184,6 +202,7 @@ impl Lexer {
                 }
             };
 
+            token.newline_before = newline_before;
             tokens.push(token);
         }
 
@@ -212,6 +231,9 @@ impl Lexer {
                 Some(&'\\') => {
                     // Escape sequence — for v0.1 we only handle \n, \t, \\
                     self.advance(); // consume backslash
+                                    // Position of the escaped character, taken before consuming
+                                    // it: a newline there would reset the column.
+                    let (line, column) = (self.line, self.column);
                     match self.advance() {
                         Some('n') => value.push('\n'),
                         Some('t') => value.push('\t'),
@@ -219,9 +241,12 @@ impl Lexer {
                         Some('"') => value.push('"'),
                         Some(c) => {
                             return Err(LexError {
-                                message: format!("unknown escape sequence '\\{}'", c),
-                                line: self.line,
-                                column: self.column - 1,
+                                message: format!(
+                                    "unknown escape sequence '\\{}'",
+                                    c.escape_debug()
+                                ),
+                                line,
+                                column,
                             });
                         }
                         None => {
@@ -241,7 +266,7 @@ impl Lexer {
         }
 
         let mut end_span = start_span.clone();
-        end_span.end = self.position;
+        end_span.end = self.offset;
 
         Ok(Token::new(TokenKind::String, value, end_span))
     }
@@ -260,7 +285,7 @@ impl Lexer {
         }
 
         let mut end_span = start_span.clone();
-        end_span.end = self.position;
+        end_span.end = self.offset;
 
         Token::new(TokenKind::Integer, value, end_span)
     }
@@ -299,13 +324,15 @@ impl Lexer {
         };
 
         let mut end_span = start_span.clone();
-        end_span.end = self.position;
+        end_span.end = self.offset;
 
         Token::new(kind, value, end_span)
     }
 
     /// Skips whitespace (# comments and spaces/tabs/newlines).
-    fn skip_whitespace_and_comments(&mut self) {
+    /// Returns true if a newline was skipped.
+    fn skip_whitespace_and_comments(&mut self) -> bool {
+        let start_line = self.line;
         loop {
             match self.peek() {
                 Some(&'#') => {
@@ -326,22 +353,24 @@ impl Lexer {
                 _ => break,
             }
         }
+        self.line != start_line
     }
 
     /// Helper: make a single-character token.
     fn single_char_token(&mut self, kind: TokenKind, start_span: &Span) -> Token {
         let ch = self.advance().unwrap();
         let mut span = start_span.clone();
-        span.end = self.position;
+        span.end = self.offset;
         Token::new(kind, ch.to_string(), span)
     }
 
     /// Helper: make a token with a known value.
     fn make_token(&self, kind: TokenKind, value: &str, start_span: &Span) -> Token {
         let mut span = start_span.clone();
-        span.end = self.position;
+        span.end = self.offset;
         Token::new(kind, value.to_string(), span)
-    }}
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -398,7 +427,7 @@ mod tests {
 
         assert_eq!(tokens.len(), 4);
         assert_eq!(tokens[0].kind, TokenKind::Agent);
-        
+
         assert_eq!(tokens[1].kind, TokenKind::Identifier);
         assert_eq!(tokens[1].value, "researcher");
 
@@ -412,10 +441,8 @@ mod tests {
         let mut lexer = Lexer::new(input);
         let result = lexer.tokenize();
 
-
         assert!(result.is_err());
         let err = result.unwrap_err();
         assert!(err.message.contains('@'));
-    } 
+    }
 }
-    

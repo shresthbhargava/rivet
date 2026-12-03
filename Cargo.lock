@@ -139,6 +139,8 @@ name = "rivet-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "rivet-lexer",
+ "rivet-parser",
 ]
 
 [[package]]

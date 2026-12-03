@@ -1,27 +1,31 @@
-/// Rivet CLI — entry point for the Rivet AI-native programming language.
+//! Rivet CLI — entry point for the Rivet AI-native programming language.
+//!
+//! Exit codes: 0 success, 1 the command failed, 2 invalid command line.
+
+use std::fs;
+use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-
+use rivet_lexer::Lexer;
+use rivet_parser::Parser as SourceParser;
 
 #[derive(Parser, Debug)]
 #[command(name = "rivet", version, about)]
 struct Cli {
-    
     #[command(subcommand)]
     command: Commands,
 }
 
 #[derive(Debug, Subcommand)]
 enum Commands {
-   
-    Run {        
-        file: String,
-    },
-    
-    Check {
-        file: String,
-    },
-    Version
+    /// Execute a program (not implemented yet)
+    Run { file: String },
+
+    /// Check a source file for lexical and syntax errors
+    Check { file: String },
+
+    /// Print the version
+    Version,
 }
 
 impl Commands {
@@ -30,25 +34,52 @@ impl Commands {
         match self {
             Commands::Run { file } => file,
             Commands::Check { file } => file,
-            Commands::Version=>"",
+            Commands::Version => "",
         }
     }
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let cli = Cli::parse();
-
-    match cli.command {
+fn main() -> ExitCode {
+    match Cli::parse().command {
         Commands::Run { file } => {
-            println!("rivet: running {}", file);
+            eprintln!(
+                "error: cannot run '{file}': `rivet run` is not implemented yet                  (Rivet has no interpreter; `rivet check` verifies syntax)"
+            );
+            ExitCode::FAILURE
         }
-        Commands::Check { file } => {
-            println!("rivet: checking {}", file);
-        }
-        Commands::Version =>{
-            println!("rivet 1.0.0");
+        Commands::Check { file } => match check_file(&file) {
+            Ok(()) => {
+                println!("{file}: syntax OK");
+                ExitCode::SUCCESS
+            }
+            Err(diagnostic) => {
+                eprintln!("{diagnostic}");
+                ExitCode::FAILURE
+            }
+        },
+        Commands::Version => {
+            println!("rivet {}", env!("CARGO_PKG_VERSION"));
+            ExitCode::SUCCESS
         }
     }
+}
+
+/// Reads, tokenizes and parses one file. This checks syntax only: there is no
+/// name resolution or type checking yet.
+fn check_file(path: &str) -> Result<(), String> {
+    let source =
+        fs::read_to_string(path).map_err(|e| format!("error: cannot read '{path}': {e}"))?;
+
+    let tokens = Lexer::new(&source)
+        .tokenize()
+        .map_err(|e| format!("{path}:{}:{}: error: {}", e.line, e.column, e.message))?;
+
+    SourceParser::new(tokens).parse().map_err(|e| {
+        format!(
+            "{path}:{}:{}: error: {}",
+            e.span.line, e.span.column, e.message
+        )
+    })?;
 
     Ok(())
 }
@@ -69,7 +100,7 @@ mod tests {
                 assert_eq!(file, "program.rivet");
             }
             Commands::Check { .. } => panic!("Expected Run command, got Check"),
-            Commands::Version=>panic!("Expected Run, got Version"),
+            Commands::Version => panic!("Expected Run, got Version"),
         }
     }
 
@@ -84,7 +115,7 @@ mod tests {
                 assert_eq!(file, "program.rivet");
             }
             Commands::Run { .. } => panic!("Expected Check command, got Run"),
-            Commands::Version=>panic!("Expected Check, got Version"),
+            Commands::Version => panic!("Expected Check, got Version"),
         }
     }
 
@@ -115,7 +146,7 @@ mod tests {
 
     #[test]
     fn test_version_subcommand() {
-        let cli=Cli::try_parse_from(["rivet", "version"]).expect("Failed to parse args");
+        let cli = Cli::try_parse_from(["rivet", "version"]).expect("Failed to parse args");
         assert!(matches!(cli.command, Commands::Version));
     }
 }

@@ -1,6 +1,14 @@
 use crate::ast::*;
 use rivet_lexer::{Span, Token, TokenKind};
 
+/// Maximum nesting of blocks and parentheses combined. Each level recurses in
+/// the parser, so this bounds stack use (including on a 1 MiB main thread).
+pub const MAX_NESTING_DEPTH: usize = 128;
+
+/// Maximum binary operators in one expression. `a + b + c ...` builds a
+/// left-deep tree, and anything that walks or drops the AST recurses over it.
+pub const MAX_OPERATORS_PER_EXPRESSION: usize = 512;
+
 /// Errors produced during parsing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseError {
@@ -19,11 +27,20 @@ pub struct ParseError {
 pub struct Parser {
     tokens: Vec<Token>,
     position: usize,
+    /// Current block and parenthesis nesting.
+    depth: usize,
+    /// Binary operators seen so far in the current expression.
+    operators: usize,
 }
 
 impl Parser {
     pub fn new(tokens: Vec<Token>) -> Self {
-        Parser { tokens, position: 0 }
+        Parser {
+            tokens,
+            position: 0,
+            depth: 0,
+            operators: 0,
+        }
     }
 
     /// Look at the current token without consuming it.
@@ -36,10 +53,13 @@ impl Parser {
         self.peek().map(|t| &t.kind)
     }
 
-    /// Consume and return the current token.
+    /// Consume and return the current token. The final `Eof` token is never
+    /// consumed, so errors at the end of input keep a real source position.
     fn advance(&mut self) -> Option<&Token> {
         let token = self.tokens.get(self.position);
-        self.position += 1;
+        if token.is_some_and(|t| t.kind != TokenKind::Eof) {
+            self.position += 1;
+        }
         token
     }
 
@@ -51,25 +71,67 @@ impl Parser {
     /// So `self.expect(TokenKind::Let)?` either gives us the token
     /// or returns early from the current function with an error.
     fn expect(&mut self, kind: TokenKind) -> Result<&Token, ParseError> {
+        let fallback = self.end_span();
         match self.advance() {
             Some(token) if token.kind == kind => Ok(token),
             Some(token) => Err(ParseError {
-                message: format!(
-                    "expected {:?}, got {:?} ('{}')",
-                    kind, token.kind, token.value
-                ),
+                message: format!("expected {:?}, got {}", kind, describe(token)),
                 span: token.span.clone(),
             }),
             None => Err(ParseError {
                 message: format!("expected {:?}, got end of file", kind),
-                span: Span {
-                    start: 0,
-                    end: 0,
-                    line: 1,
-                    column: 1,
-                },
+                span: fallback,
             }),
         }
+    }
+
+    /// Position to report when the token list has run out. The lexer always
+    /// ends with `Eof`, so this only matters for hand-built token lists.
+    fn end_span(&self) -> Span {
+        self.tokens.last().map_or(
+            Span {
+                start: 0,
+                end: 0,
+                line: 1,
+                column: 1,
+            },
+            |t| t.span.clone(),
+        )
+    }
+
+    /// Span of the current token, for errors about what comes next.
+    fn current_span(&self) -> Span {
+        self.peek()
+            .map_or_else(|| self.end_span(), |t| t.span.clone())
+    }
+
+    /// A statement must be followed by a newline, `}` or end of file.
+    fn expect_statement_end(&self) -> Result<(), ParseError> {
+        match self.peek() {
+            Some(t)
+                if !t.newline_before
+                    && !matches!(t.kind, TokenKind::Eof | TokenKind::RightBrace) =>
+            {
+                Err(ParseError {
+                    message: format!("expected end of statement, got {}", describe(t)),
+                    span: t.span.clone(),
+                })
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Enter one level of nesting. Callers decrement `depth` on success; after
+    /// an error the whole parse is abandoned, so no unwinding is needed.
+    fn enter_nesting(&mut self) -> Result<(), ParseError> {
+        if self.depth == MAX_NESTING_DEPTH {
+            return Err(ParseError {
+                message: format!("nesting is too deep (limit {})", MAX_NESTING_DEPTH),
+                span: self.current_span(),
+            });
+        }
+        self.depth += 1;
+        Ok(())
     }
 
     // ================================================================
@@ -82,6 +144,7 @@ impl Parser {
 
         while self.peek_kind() != Some(&TokenKind::Eof) {
             statements.push(self.parse_statement()?);
+            self.expect_statement_end()?;
         }
 
         Ok(Program { statements })
@@ -93,24 +156,43 @@ impl Parser {
 
     /// Dispatch to the correct statement parser based on the current token.
     fn parse_statement(&mut self) -> Result<Stmt, ParseError> {
-    match self.peek_kind() {
-        Some(TokenKind::Let) => self.parse_let_stmt(),
-        Some(TokenKind::Const) => self.parse_const_stmt(),
-        Some(TokenKind::Print) => self.parse_print_stmt(),
-        Some(TokenKind::Agent) => self.parse_agent_decl(),
-        Some(TokenKind::Spawn) => self.parse_spawn_stmt(),
-        Some(TokenKind::If) => self.parse_if_stmt(),
-        // NEW: any expression can be a statement
-        Some(_) => {
-            let expr = self.parse_expression()?;
-            Ok(Stmt::ExprStmt(expr))
+        match self.peek_kind() {
+            Some(TokenKind::Let) => self.parse_let_stmt(),
+            Some(TokenKind::Const) => self.parse_const_stmt(),
+            Some(TokenKind::Print) => self.parse_print_stmt(),
+            Some(TokenKind::Agent) => self.parse_agent_decl(),
+            Some(TokenKind::Spawn) => self.parse_spawn_stmt(),
+            Some(TokenKind::If) => self.parse_if_stmt(),
+            // NEW: any expression can be a statement
+            Some(_) => {
+                let expr = self.parse_expression()?;
+                Ok(Stmt::ExprStmt(expr))
+            }
+            None => Err(ParseError {
+                message: String::from("unexpected end of input"),
+                span: self.end_span(),
+            }),
         }
-        None => Err(ParseError {
-            message: String::from("unexpected end of input"),
-            span: Span { start: 0, end: 0, line: 1, column: 1 },
-        }),
     }
-}
+
+    /// { <statement>* }
+    fn parse_block(&mut self) -> Result<Vec<Stmt>, ParseError> {
+        self.enter_nesting()?;
+        self.expect(TokenKind::LeftBrace)?;
+
+        let mut body = Vec::new();
+        while !matches!(
+            self.peek_kind(),
+            None | Some(TokenKind::Eof | TokenKind::RightBrace)
+        ) {
+            body.push(self.parse_statement()?);
+            self.expect_statement_end()?;
+        }
+
+        self.expect(TokenKind::RightBrace)?;
+        self.depth -= 1;
+        Ok(body)
+    }
 
     /// let x = <expr>
     /// let x: <type> = <expr>
@@ -186,8 +268,9 @@ impl Parser {
         let mut capabilities = Vec::new();
 
         // Parse body fields until we see }
+        let mut seen = Vec::new();
         while self.peek_kind() != Some(&TokenKind::RightBrace) {
-            let field_name = self.expect(TokenKind::Identifier)?.value.clone();
+            let (field_name, field_span) = self.parse_field_name("agent", &mut seen)?;
             self.expect(TokenKind::Equals)?;
 
             match field_name.as_str() {
@@ -221,7 +304,7 @@ impl Parser {
                 other => {
                     return Err(ParseError {
                         message: format!("unknown agent field '{}'", other),
-                        span: self.peek().unwrap().span.clone(),
+                        span: field_span,
                     });
                 }
             }
@@ -237,42 +320,40 @@ impl Parser {
         }))
     }
 
-    /// budget { time = 30s, tool_calls = 10 }
+    /// Reads a field name inside `agent` or `budget`, rejecting repeats.
+    fn parse_field_name(
+        &mut self,
+        owner: &str,
+        seen: &mut Vec<String>,
+    ) -> Result<(String, Span), ParseError> {
+        let token = self.expect(TokenKind::Identifier)?;
+        let (name, span) = (token.value.clone(), token.span.clone());
+        if seen.contains(&name) {
+            return Err(ParseError {
+                message: format!("duplicate {} field '{}'", owner, name),
+                span,
+            });
+        }
+        seen.push(name.clone());
+        Ok((name, span))
+    }
+
+    /// { time = 30s tool_calls = 10 }
+    ///
+    /// Fields are not comma-separated.
     fn parse_budget(&mut self) -> Result<Budget, ParseError> {
         self.expect(TokenKind::LeftBrace)?;
 
         let mut time_secs = None;
         let mut tool_calls = None;
+        let mut seen = Vec::new();
 
         while self.peek_kind() != Some(&TokenKind::RightBrace) {
-            let field = self.expect(TokenKind::Identifier)?.value.clone();
+            let (field, field_span) = self.parse_field_name("budget", &mut seen)?;
             self.expect(TokenKind::Equals)?;
 
             match field.as_str() {
-                "time" => {
-                    let num_token = self.expect(TokenKind::Integer)?;
-                    let num: u64 = num_token.value.parse().map_err(|_| ParseError {
-                        message: format!("invalid number '{}'", num_token.value),
-                        span: num_token.span.clone(),
-                    })?;
-
-                    // Duration unit: 's' or 'm' (tokenized as Identifier)
-                    let unit_token = self.advance().ok_or(ParseError {
-                        message: String::from("expected duration unit (s or m)"),
-                        span: Span { start: 0, end: 0, line: 1, column: 1 },
-                    })?;
-
-                    time_secs = Some(match unit_token.value.as_str() {
-                        "s" => num,
-                        "m" => num * 60,
-                        other => {
-                            return Err(ParseError {
-                                message: format!("unknown duration unit '{}'", other),
-                                span: unit_token.span.clone(),
-                            });
-                        }
-                    });
-                }
+                "time" => time_secs = Some(self.parse_duration_secs()?),
                 "tool_calls" => {
                     let num_token = self.expect(TokenKind::Integer)?;
                     tool_calls = Some(num_token.value.parse().map_err(|_| ParseError {
@@ -283,7 +364,7 @@ impl Parser {
                 other => {
                     return Err(ParseError {
                         message: format!("unknown budget field '{}'", other),
-                        span: self.peek().unwrap().span.clone(),
+                        span: field_span,
                     });
                 }
             }
@@ -296,27 +377,48 @@ impl Parser {
         })
     }
 
+    /// <integer> (s | m), converted to seconds.
+    fn parse_duration_secs(&mut self) -> Result<u64, ParseError> {
+        let num_token = self.expect(TokenKind::Integer)?;
+        let num_span = num_token.span.clone();
+        let num: u64 = num_token.value.parse().map_err(|_| ParseError {
+            message: format!("invalid number '{}'", num_token.value),
+            span: num_span.clone(),
+        })?;
+
+        // The unit is lexed as an identifier.
+        let fallback = self.end_span();
+        let unit = self.advance().ok_or(ParseError {
+            message: String::from("expected duration unit (s or m)"),
+            span: fallback,
+        })?;
+
+        let seconds_per_unit = match (&unit.kind, unit.value.as_str()) {
+            (TokenKind::Identifier, "s") => 1,
+            (TokenKind::Identifier, "m") => 60,
+            _ => {
+                return Err(ParseError {
+                    message: format!("expected duration unit (s or m), got {}", describe(unit)),
+                    span: unit.span.clone(),
+                });
+            }
+        };
+
+        num.checked_mul(seconds_per_unit).ok_or(ParseError {
+            message: String::from("duration is too large"),
+            span: num_span,
+        })
+    }
+
     /// if <condition> { <body> } (else { <body> })?
     fn parse_if_stmt(&mut self) -> Result<Stmt, ParseError> {
         self.expect(TokenKind::If)?;
         let condition = self.parse_expression()?;
-        self.expect(TokenKind::LeftBrace)?;
-
-        let mut then_body = Vec::new();
-        while self.peek_kind() != Some(&TokenKind::RightBrace) {
-            then_body.push(self.parse_statement()?);
-        }
-        self.expect(TokenKind::RightBrace)?;
+        let then_body = self.parse_block()?;
 
         let else_body = if self.peek_kind() == Some(&TokenKind::Else) {
             self.advance();
-            self.expect(TokenKind::LeftBrace)?;
-            let mut body = Vec::new();
-            while self.peek_kind() != Some(&TokenKind::RightBrace) {
-                body.push(self.parse_statement()?);
-            }
-            self.expect(TokenKind::RightBrace)?;
-            Some(body)
+            Some(self.parse_block()?)
         } else {
             None
         };
@@ -344,9 +446,28 @@ impl Parser {
     ///
     /// This means: 2 + 3 * 4 is parsed as 2 + (3 * 4), not (2 + 3) * 4
     /// because * is deeper (higher precedence) than +.
-
+    ///
+    /// `parse_expression` starts a new expression; parentheses re-enter at
+    /// `parse_comparison` so their operators count toward the same limit.
     fn parse_expression(&mut self) -> Result<Expr, ParseError> {
+        self.operators = 0;
         self.parse_comparison()
+    }
+
+    /// Consume a binary operator, enforcing the per-expression limit.
+    fn consume_operator(&mut self) -> Result<(), ParseError> {
+        if self.operators == MAX_OPERATORS_PER_EXPRESSION {
+            return Err(ParseError {
+                message: format!(
+                    "expression has too many operators (limit {})",
+                    MAX_OPERATORS_PER_EXPRESSION
+                ),
+                span: self.current_span(),
+            });
+        }
+        self.operators += 1;
+        self.advance();
+        Ok(())
     }
 
     fn parse_comparison(&mut self) -> Result<Expr, ParseError> {
@@ -362,7 +483,7 @@ impl Parser {
                 Some(TokenKind::GreaterEquals) => BinaryOp::GreaterEq,
                 _ => break,
             };
-            self.advance();
+            self.consume_operator()?;
             let right = self.parse_addition()?;
             left = Expr::Binary {
                 left: Box::new(left),
@@ -383,7 +504,7 @@ impl Parser {
                 Some(TokenKind::Minus) => BinaryOp::Sub,
                 _ => break,
             };
-            self.advance();
+            self.consume_operator()?;
             let right = self.parse_multiplication()?;
             left = Expr::Binary {
                 left: Box::new(left),
@@ -404,7 +525,7 @@ impl Parser {
                 Some(TokenKind::Slash) => BinaryOp::Div,
                 _ => break,
             };
-            self.advance();
+            self.consume_operator()?;
             let right = self.parse_primary()?;
             left = Expr::Binary {
                 left: Box::new(left),
@@ -418,9 +539,9 @@ impl Parser {
 
     /// Primary expressions: literals, identifiers, member access, grouped expressions.
     fn parse_primary(&mut self) -> Result<Expr, ParseError> {
-        let token = self.peek().ok_or(ParseError {
+        let token = self.peek().ok_or_else(|| ParseError {
             message: String::from("unexpected end of input"),
-            span: Span { start: 0, end: 0, line: 1, column: 1 },
+            span: self.end_span(),
         })?;
 
         match &token.kind {
@@ -462,16 +583,15 @@ impl Parser {
                 Ok(Expr::Identifier(name))
             }
             TokenKind::LeftParen => {
+                self.enter_nesting()?;
                 self.advance(); // consume '('
-                let expr = self.parse_expression()?;
+                let expr = self.parse_comparison()?;
                 self.expect(TokenKind::RightParen)?;
+                self.depth -= 1;
                 Ok(expr)
             }
             _ => Err(ParseError {
-                message: format!(
-                    "expected expression, got {:?} ('{}')",
-                    token.kind, token.value
-                ),
+                message: format!("expected expression, got {}", describe(token)),
                 span: token.span.clone(),
             }),
         }
@@ -482,10 +602,18 @@ impl Parser {
     // ================================================================
 
     fn parse_type_annotation(&mut self) -> Result<TypeAnnotation, ParseError> {
+        let fallback = self.end_span();
         let token = self.advance().ok_or(ParseError {
             message: String::from("expected type, got end of file"),
-            span: Span { start: 0, end: 0, line: 1, column: 1 },
+            span: fallback,
         })?;
+
+        if token.kind != TokenKind::Identifier {
+            return Err(ParseError {
+                message: format!("expected type, got {}", describe(token)),
+                span: token.span.clone(),
+            });
+        }
 
         let ty = match token.value.as_str() {
             "i32" => TypeAnnotation::I32,
@@ -496,8 +624,18 @@ impl Parser {
         };
 
         Ok(ty)
-    }}
-    #[cfg(test)]
+    }
+}
+/// Human-readable name of a token, for error messages.
+fn describe(token: &Token) -> String {
+    match token.kind {
+        TokenKind::Eof => String::from("end of file"),
+        TokenKind::String => String::from("a string literal"),
+        _ => format!("'{}'", token.value),
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use crate::ast::*;
     use crate::parse_source;
@@ -589,4 +727,3 @@ agent researcher {
         }
     }
 }
-
