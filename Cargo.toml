@@ -1,0 +1,7 @@
+[workspace]
+members = [
+    "crates/rivet-cli",
+    "crates/rivet-lexer",
+    "crates/rivet-parser",
+]
+resolver = "2"

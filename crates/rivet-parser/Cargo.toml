@@ -1,0 +1,8 @@
+[package]
+name = "rivet-parser"
+version = "0.1.0"
+edition = "2021"
+description = "Parser for the Rivet programming language"
+
+[dependencies]
+rivet-lexer = { path = "../rivet-lexer" }

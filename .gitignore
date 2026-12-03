@@ -1,0 +1,21 @@
+# Cargo build output
+/target/
+
+# rustfmt backups
+**/*.rs.bk
+
+# Windows debug symbols
+*.pdb
+
+# Local editor and OS files
+/.idea/
+/.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+
+# Local environment files
+.env
+.env.*
+
+# Cargo.lock is intentionally committed: this workspace ships a binary.
