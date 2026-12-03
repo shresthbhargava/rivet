@@ -1,0 +1,29 @@
+name: Security
+
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: "0 6 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  dependencies:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install audit tools
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit,cargo-deny
+
+      # Known vulnerabilities in the dependency tree (RustSec advisory database).
+      - name: Audit advisories
+        run: cargo audit
+
+      # Licenses, banned crates, and dependencies from unknown sources.
+      - name: Check dependency policy
+        run: cargo deny --all-features check

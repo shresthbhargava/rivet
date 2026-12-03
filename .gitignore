@@ -19,3 +19,7 @@ Thumbs.db
 .env.*
 
 # Cargo.lock is intentionally committed: this workspace ships a binary.
+target/
+/crates/rivet-parser/fuzz/target/
+/crates/rivet-parser/fuzz/corpus/
+/crates/rivet-parser/fuzz/artifacts/

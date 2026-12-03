@@ -1,0 +1,31 @@
+name: Fuzz
+
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: "0 6 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    # libFuzzer needs Linux and nightly Rust. One minute per target catches
+    # regressions quickly; longer runs can be scheduled separately.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install nightly Rust and cargo-fuzz
+        run: |
+          rustup toolchain install nightly --profile minimal
+          cargo install cargo-fuzz --locked
+
+      - name: Fuzz parser
+        working-directory: crates/rivet-parser/fuzz
+        run: cargo +nightly fuzz run parse -- -max_total_time=60
+
+      - name: Fuzz lexer
+        working-directory: crates/rivet-parser/fuzz
+        run: cargo +nightly fuzz run lex -- -max_total_time=60
