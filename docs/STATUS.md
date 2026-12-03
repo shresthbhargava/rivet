@@ -15,7 +15,8 @@ behavior it covers.
 | Type checking | Implemented for `i32`, `i64`, `bool`, `string`; no `f64` |
 | Functions | Implemented, top level only, with recursion |
 | Interpreter | Implemented; compiles to instructions for a stack machine |
-| Loops, assignment | Not implemented |
+| Assignment (`let mut`), `while`, `break`, `continue` | Implemented |
+| `for`, compound assignment (`+=`) | Not implemented |
 | Agents, budgets, capabilities | Not in the grammar; see [design/agents.md](design/agents.md) |
 | `belief<T>`, provenance | Not implemented, no syntax |
 | AI integration | Not implemented |
@@ -31,8 +32,8 @@ Names, types and execution are specified in [semantics.md](semantics.md).
 - Integers are ASCII digits, at most `9223372036854775807`. The type checker
   rejects a literal that does not fit its type.
 - Strings use double quotes, may span lines, and support `\n`, `\t`, `\\` and `\"`.
-- Keywords: `const`, `else`, `false`, `fn`, `if`, `let`, `print`, `return`,
-  `true`.
+- Keywords: `break`, `const`, `continue`, `else`, `false`, `fn`, `if`, `let`,
+  `mut`, `print`, `return`, `true`, `while`.
 - Reserved for later, with no syntax today: `agent`, `behavior`, `message`, `on`,
   `send`, `spawn`.
 
@@ -44,10 +45,13 @@ Names, types and execution are specified in [semantics.md](semantics.md).
 program   = { statement END } ;
 block     = "{" { statement END } "}" ;
 
-statement = let | const | print | if | fn | return | expr ;
-let       = "let"   IDENT [ ":" type ] "=" expr ;
+statement = let | const | assign | print | if | while | "break" | "continue"
+          | fn | return | expr ;
+let       = "let" [ "mut" ] IDENT [ ":" type ] "=" expr ;
 const     = "const" IDENT [ ":" type ] "=" expr ;
+assign    = IDENT "=" expr ;
 print     = "print" expr ;
+while     = "while" expr block ;
 if        = "if" expr block [ "else" block ] ;
 fn        = "fn" IDENT "(" [ param { "," param } ] ")" [ "->" type ] block ;
 param     = IDENT ":" type ;
@@ -114,7 +118,7 @@ A newline ends a statement **only where the statement could already end**:
 6. **`else` may start a new line.** This is the only token that attaches to a
    complete construct from a following line; it cannot begin a statement.
 
-Rule 3 also applies to `if` conditions: `if x`, newline, `== 1 {` is an error.
+Rule 3 also applies to the `=` of an assignment, and to conditions: `if x`, newline, `== 1 {` is an error.
 
 ## Syntax tree
 

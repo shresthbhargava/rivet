@@ -189,3 +189,11 @@ fn the_function_example_runs() {
     assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
     assert_eq!(stdout(&out), "120\n610\n");
 }
+
+#[test]
+fn the_loop_example_runs() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/loops.rivet");
+    let out = rivet(&["run", path]);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
+    assert_eq!(stdout(&out), "2\n3\n5\n7\n11\n13\n17\n19\n23\n29\n");
+}

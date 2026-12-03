@@ -1,0 +1,20 @@
+# Primes below 30, by trial division.
+fn is_prime(n: i32) -> bool {
+    let mut divisor = 2
+    while divisor * divisor <= n {
+        if n / divisor * divisor == n {
+            return false
+        }
+        divisor = divisor + 1
+    }
+    return n >= 2
+}
+
+let mut n = 0
+while n < 30 {
+    n = n + 1
+    if is_prime(n) == false {
+        continue
+    }
+    print n
+}

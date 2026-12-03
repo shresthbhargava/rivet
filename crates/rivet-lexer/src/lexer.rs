@@ -298,6 +298,10 @@ impl Lexer {
             "false" => TokenKind::False,
             "fn" => TokenKind::Fn,
             "return" => TokenKind::Return,
+            "mut" => TokenKind::Mut,
+            "while" => TokenKind::While,
+            "break" => TokenKind::Break,
+            "continue" => TokenKind::Continue,
             _ => TokenKind::Identifier,
         };
 

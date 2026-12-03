@@ -3,8 +3,8 @@
 Rivet is an experimental programming language written in Rust.
 
 > **Status: early prototype.** Rivet type-checks and runs small programs:
-> functions with recursion, variables, integers, booleans, strings, `if` and
-> `print`. There are no loops yet, and no capability system or AI integration.
+> functions, `while` loops, variables, integers, booleans, strings, `if` and
+> `print`. There is no capability system or AI integration yet.
 
 See [docs/STATUS.md](docs/STATUS.md) for exactly what is and is not implemented.
 
@@ -67,6 +67,9 @@ division by zero stop the program.
 
 Functions have typed parameters and may recurse. See
 [examples/functions.rivet](examples/functions.rivet).
+
+Variables are fixed unless declared with `let mut`. See
+[examples/loops.rivet](examples/loops.rivet).
 
 ## Layout
 

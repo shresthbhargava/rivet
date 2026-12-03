@@ -35,7 +35,7 @@ pub struct Stmt {
 /// All possible statement types in Rivet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StmtKind {
-    /// `let x = 10` or `let x: i32 = 10`
+    /// `let x = 10`, `let x: i32 = 10` or `let mut x = 10`
     Let(Binding),
     /// `const x = 10`
     Const(Binding),
@@ -43,6 +43,12 @@ pub enum StmtKind {
     Print(Expr),
     /// `if condition { ... } else { ... }`
     If(IfStmt),
+    /// `x = value`
+    Assign(Assign),
+    /// `while condition { ... }`
+    While(WhileStmt),
+    Break,
+    Continue,
     /// `fn name(a: i32) -> i32 { ... }`
     Fn(FnDecl),
     /// `return` or `return x`
@@ -70,6 +76,8 @@ pub struct Param {
 /// The part shared by `let` and `const`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Binding {
+    /// Written `let mut`. Always false for `const`.
+    pub mutable: bool,
     pub name: Ident,
     pub ty: Option<TypeExpr>,
     pub value: Expr,
@@ -80,6 +88,18 @@ pub struct IfStmt {
     pub condition: Expr,
     pub then_block: Block,
     pub else_block: Option<Block>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Assign {
+    pub target: Ident,
+    pub value: Expr,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WhileStmt {
+    pub condition: Expr,
+    pub body: Block,
 }
 
 /// `{ ... }`. The span includes both braces.

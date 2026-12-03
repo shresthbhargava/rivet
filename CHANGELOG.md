@@ -4,6 +4,15 @@ Rivet has made no release. Versions below 1.0 carry no compatibility promise.
 
 ## [Unreleased]
 
+### Added (loops)
+
+- `let mut`, assignment, `while`, `break` and `continue`.
+
+### Changed (loops; may reject older input)
+
+- `mut`, `while`, `break` and `continue` are keywords and can no longer be names.
+- Programs can now run forever; there is no time limit yet.
+
 ### Added (functions)
 
 - `fn` declarations with typed parameters and optional return type, `return`,

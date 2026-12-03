@@ -28,7 +28,7 @@ pub struct Function {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Stmt {
-    /// Initialize a variable slot.
+    /// Set a variable slot, when it is declared or assigned.
     Store {
         slot: usize,
         value: Expr,
@@ -39,6 +39,14 @@ pub enum Stmt {
         then_body: Vec<Stmt>,
         else_body: Vec<Stmt>,
     },
+    While {
+        condition: Expr,
+        body: Vec<Stmt>,
+    },
+    /// Leave the nearest loop.
+    Break,
+    /// Go to the nearest loop's next condition check.
+    Continue,
     /// Leave the current function, with a value unless it returns `unit`.
     Return(Option<Expr>),
     /// Evaluate and discard.

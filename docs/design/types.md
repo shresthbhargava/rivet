@@ -29,12 +29,16 @@ programs.
 | Functions cannot read top-level variables | Everything a function depends on is visible in its signature, which capabilities will need |
 | Functions only at top level, not values | Closures and function types are a separate design |
 | `unit` cannot be stored, printed or compared | Nothing needs it yet |
+| Variables are fixed unless declared `let mut` (confirmed by the owner) | Change is visible where it is declared |
+| Parameters cannot be assigned | Same rule as `let` |
+| Assignment is a statement | `if x = 1` cannot happen by accident |
 
 ## Open
 
 - `f64`: literal syntax, operators, and equality of floating-point values.
 - How a `unit` value is written, or whether it needs to be.
-- How `const` differs from `let` once assignment exists, or whether one goes.
+- `const` and `let` are now identical: give `const` a meaning, such as a value
+  known before running, or remove it.
 - How to write the smallest `i64`.
 - A time or step budget for running programs, and who sets it.
 - Whether a runtime error should show the chain of calls that led to it.

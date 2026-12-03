@@ -22,6 +22,10 @@ pub enum TokenKind {
     False,
     Fn,
     Return,
+    Mut,
+    While,
+    Break,
+    Continue,
 
     // Literals
     Identifier,

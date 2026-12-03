@@ -297,6 +297,15 @@ impl Parser {
                 StmtKind::Print(self.parse_expression()?)
             }
             TokenKind::If => StmtKind::If(self.parse_if()?),
+            TokenKind::While => StmtKind::While(self.parse_while()?),
+            TokenKind::Break => {
+                self.advance();
+                StmtKind::Break
+            }
+            TokenKind::Continue => {
+                self.advance();
+                StmtKind::Continue
+            }
             TokenKind::Fn => StmtKind::Fn(self.parse_fn()?),
             TokenKind::Return => StmtKind::Return(self.parse_return()?),
             TokenKind::Else => {
@@ -309,8 +318,8 @@ impl Parser {
                     .error_at(start, format!("'{word}' is reserved but not supported yet"))
                     .with_help("agent features are planned; see docs/design/agents.md"));
             }
-            // Any expression can be a statement.
-            _ => StmtKind::Expr(self.parse_expression()?),
+            // An expression, or the target of an assignment.
+            _ => self.parse_expression_or_assignment()?,
         };
         Ok(Stmt {
             kind,
@@ -318,9 +327,47 @@ impl Parser {
         })
     }
 
-    /// (let | const) <name> [: <type>] = <expr>
+    /// <expr> | <name> = <expr>
+    fn parse_expression_or_assignment(&mut self) -> ParseResult<StmtKind> {
+        let expr = self.parse_expression()?;
+        // As elsewhere, a complete expression does not continue on a new line.
+        if !self.at(TokenKind::Equals) || self.peek().newline_before {
+            return Ok(StmtKind::Expr(expr));
+        }
+        let ExprKind::Name(name) = expr.kind else {
+            return Err(self.error_at(expr.span, "only a variable can be assigned to"));
+        };
+        self.advance(); // consume '='
+        let value = self.parse_expression()?;
+        Ok(StmtKind::Assign(Assign {
+            target: Ident {
+                name,
+                span: expr.span,
+            },
+            value,
+        }))
+    }
+
+    /// while <condition> <block>
+    fn parse_while(&mut self) -> ParseResult<WhileStmt> {
+        self.advance(); // consume 'while'
+        let condition = self.parse_expression()?;
+        let body = self.parse_block()?;
+        Ok(WhileStmt { condition, body })
+    }
+
+    /// (let [mut] | const) <name> [: <type>] = <expr>
     fn parse_binding(&mut self) -> ParseResult<Binding> {
-        self.advance(); // consume 'let' or 'const'
+        let keyword = self.advance().kind; // 'let' or 'const'
+        let mutable = self.at(TokenKind::Mut);
+        if mutable {
+            if keyword == TokenKind::Const {
+                return Err(self
+                    .error_at(self.peek().span, "a 'const' cannot be 'mut'")
+                    .with_help("use 'let mut' for a variable that changes"));
+            }
+            self.advance();
+        }
         let name = self.expect_name()?;
 
         // CONCEPT: Option — the type annotation might not exist.
@@ -335,7 +382,12 @@ impl Parser {
 
         self.expect(TokenKind::Equals)?;
         let value = self.parse_expression()?;
-        Ok(Binding { name, ty, value })
+        Ok(Binding {
+            mutable,
+            name,
+            ty,
+            value,
+        })
     }
 
     /// if <condition> <block> [else <block>]
@@ -718,7 +770,18 @@ fn is_reserved(kind: &TokenKind) -> bool {
     is_reserved_for_agents(kind)
         || matches!(
             kind,
-            Let | Const | Print | If | Else | True | False | Fn | Return
+            Let | Const
+                | Print
+                | If
+                | Else
+                | True
+                | False
+                | Fn
+                | Return
+                | Mut
+                | While
+                | Break
+                | Continue
         )
 }
 
@@ -737,6 +800,7 @@ fn starts_continuation(kind: &TokenKind) -> bool {
             | LessEquals
             | GreaterEquals
             | Dot
+            | Equals
     )
 }
 

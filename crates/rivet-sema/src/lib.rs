@@ -46,6 +46,7 @@ pub fn check(program: &ast::Program) -> Result<ir::Program, Vec<Diagnostic>> {
         slots: 0,
         outer: Vec::new(),
         return_type: None,
+        loops: 0,
         bodies: Vec::new(),
         diagnostics: Vec::new(),
     };
@@ -80,6 +81,7 @@ struct Symbol {
     /// `None` if the declaration was already reported as wrong. Uses of such a
     /// name stay silent, so one mistake produces one diagnostic.
     ty: Option<Type>,
+    mutable: bool,
 }
 
 #[derive(Clone)]
@@ -105,6 +107,8 @@ struct Checker<'a> {
     outer: Vec<Scope<'a>>,
     /// `None` outside a function; `Some(None)` if the return type is invalid.
     return_type: Option<Option<Type>>,
+    /// Number of loops around the statement being checked.
+    loops: usize,
     bodies: Vec<(usize, ir::Function)>,
     diagnostics: Vec<Diagnostic>,
 }
@@ -199,7 +203,7 @@ impl<'a> Checker<'a> {
         self.return_type = Some(result);
 
         for (param, &ty) in decl.params.iter().zip(params.iter()) {
-            self.declare(&param.name, ty);
+            self.declare(&param.name, ty, false);
         }
         // Parameters and the body's own variables share one scope.
         let body = self.statements(&decl.body.statements, false);
@@ -231,7 +235,7 @@ impl<'a> Checker<'a> {
     }
 
     /// Adds a variable to the innermost scope and returns its slot.
-    fn declare(&mut self, ident: &'a ast::Ident, ty: Option<Type>) -> Option<usize> {
+    fn declare(&mut self, ident: &'a ast::Ident, ty: Option<Type>, mutable: bool) -> Option<usize> {
         let name = ident.name.as_str();
         let clash = if self.functions.contains_key(name) {
             Some(format!("'{name}' is already the name of a function"))
@@ -247,7 +251,7 @@ impl<'a> Checker<'a> {
         let slot = self.slots;
         self.slots += 1;
         if let Some(scope) = self.scopes.last_mut() {
-            scope.insert(name, Symbol { slot, ty });
+            scope.insert(name, Symbol { slot, ty, mutable });
         }
         Some(slot)
     }
@@ -265,6 +269,19 @@ impl<'a> Checker<'a> {
             StmtKind::Print(value) => Some(ir::Stmt::Print(self.stored(value, None)?)),
             StmtKind::Expr(value) => Some(ir::Stmt::Eval(self.expr(value, None)?)),
             StmtKind::Return(value) => self.return_statement(value.as_ref(), statement.span),
+            StmtKind::Assign(assign) => self.assign(assign),
+            StmtKind::While(node) => {
+                let condition = self.expr(&node.condition, Some(Type::Bool));
+                self.loops += 1;
+                let body = self.block(&node.body);
+                self.loops -= 1;
+                Some(ir::Stmt::While {
+                    condition: condition?,
+                    body,
+                })
+            }
+            StmtKind::Break => self.jump(ir::Stmt::Break, "break", statement.span),
+            StmtKind::Continue => self.jump(ir::Stmt::Continue, "continue", statement.span),
             // Handled by `statements`.
             StmtKind::Fn(_) => None,
             StmtKind::If(node) => {
@@ -282,6 +299,41 @@ impl<'a> Checker<'a> {
                 })
             }
         }
+    }
+
+    fn assign(&mut self, assign: &'a ast::Assign) -> Option<ir::Stmt> {
+        let target = &assign.target;
+        let Some(symbol) = self.lookup(&target.name) else {
+            self.unknown_name(&target.name, target.span);
+            self.expr(&assign.value, None);
+            return None;
+        };
+        if !symbol.mutable {
+            self.push(
+                Diagnostic::new(
+                    Category::Type,
+                    target.span,
+                    format!("cannot assign to '{}'", target.name),
+                )
+                .with_help("only a variable declared with 'let mut' can be changed"),
+            );
+        }
+        // A variable whose declaration was wrong has no type to check against,
+        // so checking the value would only guess at what was meant.
+        let ty = symbol.ty?;
+        let value = self.stored(&assign.value, Some(ty));
+        symbol.mutable.then_some(ir::Stmt::Store {
+            slot: symbol.slot,
+            value: value?,
+        })
+    }
+
+    fn jump(&mut self, jump: ir::Stmt, word: &str, span: Span) -> Option<ir::Stmt> {
+        if self.loops == 0 {
+            self.report(Category::Type, span, format!("'{word}' outside a loop"));
+            return None;
+        }
+        Some(jump)
     }
 
     fn return_statement(&mut self, value: Option<&'a ast::Expr>, span: Span) -> Option<ir::Stmt> {
@@ -330,7 +382,7 @@ impl<'a> Checker<'a> {
             Some(declared) => declared,
             None => value.as_ref().map(|v| v.ty),
         };
-        let slot = self.declare(&binding.name, ty)?;
+        let slot = self.declare(&binding.name, ty, binding.mutable)?;
         Some(ir::Stmt::Store {
             slot,
             value: value?,

@@ -1,7 +1,7 @@
 //! Flattens the checked tree into instructions for the machine in `lib.rs`.
 //!
 //! Expressions become postfix order: operands first, then the operator, which
-//! takes them from the stack. `if` becomes jumps.
+//! takes them from the stack. `if` and `while` become jumps.
 
 use std::rc::Rc;
 
@@ -39,7 +39,7 @@ pub(crate) struct Chunk {
 
 pub(crate) fn compile(function: &Function) -> Chunk {
     let mut code = Vec::new();
-    statements(&mut code, &function.body);
+    statements(&mut code, &function.body, &mut Vec::new());
     // Reached only by functions that return `unit`, and by the top level.
     let end = Span::new(0, 0);
     code.push((Op::Push(Value::Unit), end));
@@ -51,7 +51,19 @@ pub(crate) fn compile(function: &Function) -> Chunk {
     }
 }
 
-fn statements(code: &mut Vec<(Op, Span)>, list: &[Stmt]) {
+/// A loop being compiled.
+struct Loop {
+    /// Where the condition starts: the target of `continue`.
+    start: usize,
+    /// `break` jumps, to be pointed past the loop once its end is known.
+    breaks: Vec<usize>,
+}
+
+/// A jump target that is outside any chunk, so the machine reports a malformed
+/// program. Used for `break` or `continue` without a loop, which `check` rejects.
+const NOWHERE: usize = usize::MAX;
+
+fn statements(code: &mut Vec<(Op, Span)>, list: &[Stmt], loops: &mut Vec<Loop>) {
     for statement in list {
         match statement {
             Stmt::Store { slot, value } => {
@@ -84,12 +96,39 @@ fn statements(code: &mut Vec<(Op, Span)>, list: &[Stmt]) {
                 // Targets are filled in once they are known.
                 let skip_then = code.len();
                 code.push((Op::JumpIfFalse(0), condition.span));
-                statements(code, then_body);
+                statements(code, then_body, loops);
                 let skip_else = code.len();
                 code.push((Op::Jump(0), condition.span));
                 code[skip_then].0 = Op::JumpIfFalse(code.len());
-                statements(code, else_body);
+                statements(code, else_body, loops);
                 code[skip_else].0 = Op::Jump(code.len());
+            }
+            Stmt::While { condition, body } => {
+                let start = code.len();
+                expression(code, condition);
+                let exit = code.len();
+                code.push((Op::JumpIfFalse(NOWHERE), condition.span));
+                loops.push(Loop {
+                    start,
+                    breaks: Vec::new(),
+                });
+                statements(code, body, loops);
+                code.push((Op::Jump(start), condition.span));
+                let end = code.len();
+                code[exit].0 = Op::JumpIfFalse(end);
+                for jump in loops.pop().map_or_else(Vec::new, |l| l.breaks) {
+                    code[jump].0 = Op::Jump(end);
+                }
+            }
+            Stmt::Break => {
+                if let Some(current) = loops.last_mut() {
+                    current.breaks.push(code.len());
+                }
+                code.push((Op::Jump(NOWHERE), Span::new(0, 0)));
+            }
+            Stmt::Continue => {
+                let target = loops.last().map_or(NOWHERE, |l| l.start);
+                code.push((Op::Jump(target), Span::new(0, 0)));
             }
         }
     }

@@ -13,7 +13,44 @@ What a Rivet program means. `rivet check` enforces the static rules;
   declare a name again, hiding the outer one until the block ends.
 - A binding is not visible in its own initializer, so in an inner block
   `let x = x + 1` reads the outer `x`.
-- There is no assignment. `let` and `const` currently behave the same.
+- `let` and `const` bindings cannot be changed. The two behave the same.
+
+## Assignment
+
+```rivet
+let mut total = 0
+total = total + 1
+```
+
+- Only a variable declared with `let mut` can be assigned to. Parameters cannot.
+- The new value must have the variable's type, which never changes. It guides
+  integer literals, as an annotation does.
+- Assignment is a statement, not an expression. The `=` must be on the same line
+  as the name.
+- A function still cannot see, and so cannot change, outside variables.
+
+## Loops
+
+```rivet
+let mut n = 0
+while n < 10 {
+    n = n + 1
+    if n == 3 {
+        continue
+    }
+    if n == 6 {
+        break
+    }
+    print n
+}
+```
+
+- `while` requires a `bool` condition, which is evaluated before every pass.
+- The body is a new scope on every pass.
+- `break` leaves the nearest enclosing loop; `continue` goes to its next
+  condition check. Both are errors outside a loop.
+- For the "every path returns" rule below, a loop never counts as returning,
+  even `while true`.
 
 ## Functions
 
@@ -107,5 +144,5 @@ Member access (`a.b`) is an error, because no value has fields.
 - At most 10000 calls may be active at once, and their variables and pending
   operands may total at most 1048576 values. Going over stops the program with
   `error[runtime]`. Both limits are the same in every build.
-- There are no loops, but recursion can run for an extremely long time. There is
-  no time budget yet.
+- Loops and recursion can run forever. There is no time budget yet; stop such a
+  program with Ctrl+C.

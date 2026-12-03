@@ -48,6 +48,18 @@ impl<'a> Walker<'a> {
                 self.node("print", s.span, &[e.span]);
                 self.expr(e);
             }
+            StmtKind::Assign(a) => {
+                self.node("assign", s.span, &[a.target.span, a.value.span]);
+                self.node("name", a.target.span, &[]);
+                self.expr(&a.value);
+            }
+            StmtKind::While(w) => {
+                self.node("while", s.span, &[w.condition.span, w.body.span]);
+                self.expr(&w.condition);
+                self.block(&w.body);
+            }
+            StmtKind::Break => self.node("break", s.span, &[]),
+            StmtKind::Continue => self.node("continue", s.span, &[]),
             StmtKind::Fn(f) => {
                 let mut children = vec![f.name.span];
                 for p in &f.params {
@@ -245,6 +257,36 @@ fn functions_returns_and_calls() {
             ("name", "h"),
             ("block", "{ return }"),
             ("return", "return"),
+        ]
+    );
+}
+
+#[test]
+fn loops_and_assignment() {
+    let source = "let mut i = 0\nwhile i < 2 {\n  i = i + 1\n  continue\n  break\n}";
+    assert_eq!(
+        nodes(source),
+        [
+            ("let", "let mut i = 0"),
+            ("name", "i"),
+            ("int", "0"),
+            (
+                "while",
+                "while i < 2 {\n  i = i + 1\n  continue\n  break\n}"
+            ),
+            ("binary", "i < 2"),
+            ("var", "i"),
+            ("op", "<"),
+            ("int", "2"),
+            ("block", "{\n  i = i + 1\n  continue\n  break\n}"),
+            ("assign", "i = i + 1"),
+            ("name", "i"),
+            ("binary", "i + 1"),
+            ("var", "i"),
+            ("op", "+"),
+            ("int", "1"),
+            ("continue", "continue"),
+            ("break", "break"),
         ]
     );
 }
