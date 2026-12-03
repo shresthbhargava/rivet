@@ -5,6 +5,8 @@
 unmaintained = "workspace"
 
 [licenses]
+# Unpublished workspace crates have no license yet; see README.
+private = { ignore = true }
 allow = [
     "MIT",
     "Apache-2.0",
@@ -15,6 +17,8 @@ confidence-threshold = 0.9
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
+# Workspace path dependencies carry no version; they are not wildcards.
+allow-wildcard-paths = true
 
 [sources]
 unknown-registry = "deny"

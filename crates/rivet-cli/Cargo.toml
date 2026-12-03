@@ -3,6 +3,7 @@ name = "rivet-cli"
 version = "0.1.0"
 edition = "2021"
 description = "CLI for the Rivet AI-native programming language"
+publish = false
 
 [[bin]]
 name = "rivet"
