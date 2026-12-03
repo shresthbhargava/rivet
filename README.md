@@ -7,6 +7,11 @@ Rivet is an experimental programming language written in Rust.
 > `print`, and an optional step budget. There is no capability system or AI
 > integration yet.
 
+<p align="center">
+  <img src="docs/images/demo.png" width="560"
+       alt="A Rivet prime-number program, run normally and then stopped by a step budget">
+</p>
+
 See [docs/STATUS.md](docs/STATUS.md) for exactly what is and is not implemented.
 
 ## Goals
@@ -72,6 +77,13 @@ Functions have typed parameters and may recurse. See
 
 Variables are fixed unless declared with `let mut`. See
 [examples/loops.rivet](examples/loops.rivet).
+
+## How it works
+
+<p align="center">
+  <img src="docs/images/pipeline.png" width="480"
+       alt="Source text passes through lexer, parser, type checker, compiler and virtual machine">
+</p>
 
 ## Layout
 
