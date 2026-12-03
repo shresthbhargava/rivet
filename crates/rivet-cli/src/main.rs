@@ -6,8 +6,7 @@ use std::fs;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use rivet_lexer::Lexer;
-use rivet_parser::Parser as SourceParser;
+use rivet_parser::{parse_source, Diagnostic, SourceFile, MAX_DIAGNOSTICS};
 
 #[derive(Parser, Debug)]
 #[command(name = "rivet", version, about)]
@@ -39,12 +38,25 @@ impl Commands {
     }
 }
 
+/// Stack for the whole run. The parser recurses once per nesting level, and a
+/// debug build needs about 9 KB per block level, so the 1 MiB default of the
+/// main thread is too small for the 128-level limit.
+const STACK_BYTES: usize = 8 * 1024 * 1024;
+
 fn main() -> ExitCode {
+    std::thread::Builder::new()
+        .stack_size(STACK_BYTES)
+        .spawn(run)
+        .expect("failed to start the main thread")
+        .join()
+        .unwrap_or(ExitCode::FAILURE)
+}
+
+fn run() -> ExitCode {
     match Cli::parse().command {
         Commands::Run { file } => {
-            eprintln!(
-                "error: cannot run '{file}': `rivet run` is not implemented yet                  (Rivet has no interpreter; `rivet check` verifies syntax)"
-            );
+            eprintln!("error: cannot run '{file}': `rivet run` is not implemented yet");
+            eprintln!("Rivet has no interpreter; `rivet check` verifies syntax.");
             ExitCode::FAILURE
         }
         Commands::Check { file } => match check_file(&file) {
@@ -52,8 +64,8 @@ fn main() -> ExitCode {
                 println!("{file}: syntax OK");
                 ExitCode::SUCCESS
             }
-            Err(diagnostic) => {
-                eprintln!("{diagnostic}");
+            Err(diagnostics) => {
+                eprint!("{diagnostics}");
                 ExitCode::FAILURE
             }
         },
@@ -65,23 +77,31 @@ fn main() -> ExitCode {
 }
 
 /// Reads, tokenizes and parses one file. This checks syntax only: there is no
-/// name resolution or type checking yet.
+/// name resolution or type checking yet. On failure returns the text to print.
 fn check_file(path: &str) -> Result<(), String> {
     let source =
-        fs::read_to_string(path).map_err(|e| format!("error: cannot read '{path}': {e}"))?;
+        fs::read_to_string(path).map_err(|e| format!("error: cannot read '{path}': {e}\n"))?;
+    let file = SourceFile::new(path, source);
 
-    let tokens = Lexer::new(&source)
-        .tokenize()
-        .map_err(|e| format!("{path}:{}:{}: error: {}", e.line, e.column, e.message))?;
+    parse_source(file.text())
+        .map(|_| ())
+        .map_err(|diagnostics| report(&file, &diagnostics))
+}
 
-    SourceParser::new(tokens).parse().map_err(|e| {
-        format!(
-            "{path}:{}:{}: error: {}",
-            e.span.line, e.span.column, e.message
-        )
-    })?;
-
-    Ok(())
+/// Every diagnostic, followed by a count.
+fn report(file: &SourceFile, diagnostics: &[Diagnostic]) -> String {
+    let mut out = String::new();
+    for diagnostic in diagnostics {
+        out.push_str(&diagnostic.render(file));
+        out.push('\n');
+    }
+    let count = diagnostics.len();
+    out.push_str(&match count {
+        1 => String::from("error: 1 error found\n"),
+        MAX_DIAGNOSTICS => format!("error: stopped after {count} errors\n"),
+        _ => format!("error: {count} errors found\n"),
+    });
+    out
 }
 
 #[cfg(test)]

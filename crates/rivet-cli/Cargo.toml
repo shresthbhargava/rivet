@@ -9,6 +9,5 @@ name = "rivet"
 path = "src/main.rs"
 
 [dependencies]
-rivet-lexer = { path = "../rivet-lexer" }
 rivet-parser = { path = "../rivet-parser" }
 clap = { version = "4", features = ["derive"] }

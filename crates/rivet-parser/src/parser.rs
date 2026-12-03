@@ -1,5 +1,5 @@
 use crate::ast::*;
-use rivet_lexer::{Span, Token, TokenKind};
+use rivet_lexer::{Category, Diagnostic, Span, Token, TokenKind, MAX_DIAGNOSTICS};
 
 /// Maximum nesting of blocks and parentheses combined. Each level recurses in
 /// the parser, so this bounds stack use (including on a 1 MiB main thread).
@@ -9,12 +9,8 @@ pub const MAX_NESTING_DEPTH: usize = 128;
 /// left-deep tree, and anything that walks or drops the AST recurses over it.
 pub const MAX_OPERATORS_PER_EXPRESSION: usize = 512;
 
-/// Errors produced during parsing.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ParseError {
-    pub message: String,
-    pub span: Span,
-}
+/// A parse step either produces a node or the diagnostic explaining why not.
+type ParseResult<T> = Result<T, Diagnostic>;
 
 /// The parser consumes a token stream and produces an AST.
 ///
@@ -24,111 +20,196 @@ pub struct ParseError {
 /// recursively, which is why this technique is called "recursive descent."
 ///
 /// This is how most real compilers work: GCC, Rust's rustc, V8, Python.
+///
+/// CONCEPT: Error recovery
+/// A failed statement is reported and dropped. The parser then skips to the
+/// next likely statement boundary and carries on, so one run can report
+/// several independent mistakes.
 pub struct Parser {
+    /// Always ends with an `Eof` token.
     tokens: Vec<Token>,
     position: usize,
     /// Current block and parenthesis nesting.
     depth: usize,
+    /// Open parentheses in the current expression. Newlines are plain
+    /// whitespace while this is non-zero.
+    parens: usize,
     /// Binary operators seen so far in the current expression.
     operators: usize,
+    diagnostics: Vec<Diagnostic>,
 }
 
 impl Parser {
-    pub fn new(tokens: Vec<Token>) -> Self {
+    pub fn new(mut tokens: Vec<Token>) -> Self {
+        if tokens.last().is_none_or(|t| t.kind != TokenKind::Eof) {
+            let end = tokens.last().map_or(0, |t| t.span.end);
+            tokens.push(Token::eof(end));
+        }
         Parser {
             tokens,
             position: 0,
             depth: 0,
+            parens: 0,
             operators: 0,
+            diagnostics: Vec::new(),
         }
     }
 
     /// Look at the current token without consuming it.
-    fn peek(&self) -> Option<&Token> {
-        self.tokens.get(self.position)
+    fn peek(&self) -> &Token {
+        &self.tokens[self.position]
     }
 
-    /// Look at the current token's kind without consuming it.
-    fn peek_kind(&self) -> Option<&TokenKind> {
-        self.peek().map(|t| &t.kind)
+    fn at(&self, kind: TokenKind) -> bool {
+        self.peek().kind == kind
     }
 
     /// Consume and return the current token. The final `Eof` token is never
-    /// consumed, so errors at the end of input keep a real source position.
-    fn advance(&mut self) -> Option<&Token> {
-        let token = self.tokens.get(self.position);
-        if token.is_some_and(|t| t.kind != TokenKind::Eof) {
+    /// consumed.
+    fn advance(&mut self) -> Token {
+        let token = self.tokens[self.position].clone();
+        if token.kind != TokenKind::Eof {
             self.position += 1;
         }
         token
     }
 
-    /// Consume the next token and check that it's the expected kind.
-    /// Returns the token on success, or a ParseError on failure.
+    /// Span of the most recently consumed token: where the current node ends.
+    fn previous_span(&self) -> Span {
+        self.tokens[self.position.saturating_sub(1)].span
+    }
+
+    /// Consume the current token if it has the expected kind. On failure
+    /// nothing is consumed, so recovery can still see the token.
     ///
     /// CONCEPT: The ? operator
     /// `?` unwraps Ok(value) and returns the value, or early-returns Err.
     /// So `self.expect(TokenKind::Let)?` either gives us the token
     /// or returns early from the current function with an error.
-    fn expect(&mut self, kind: TokenKind) -> Result<&Token, ParseError> {
-        let fallback = self.end_span();
-        match self.advance() {
-            Some(token) if token.kind == kind => Ok(token),
-            Some(token) => Err(ParseError {
-                message: format!("expected {:?}, got {}", kind, describe(token)),
-                span: token.span.clone(),
-            }),
-            None => Err(ParseError {
-                message: format!("expected {:?}, got end of file", kind),
-                span: fallback,
-            }),
+    fn expect(&mut self, kind: TokenKind) -> ParseResult<Token> {
+        if self.peek().kind == kind {
+            Ok(self.advance())
+        } else {
+            Err(self.unexpected(&format!("expected {}", spelling(&kind))))
         }
     }
 
-    /// Position to report when the token list has run out. The lexer always
-    /// ends with `Eof`, so this only matters for hand-built token lists.
-    fn end_span(&self) -> Span {
-        self.tokens.last().map_or(
-            Span {
-                start: 0,
-                end: 0,
-                line: 1,
-                column: 1,
-            },
-            |t| t.span.clone(),
-        )
-    }
-
-    /// Span of the current token, for errors about what comes next.
-    fn current_span(&self) -> Span {
-        self.peek()
-            .map_or_else(|| self.end_span(), |t| t.span.clone())
-    }
-
-    /// A statement must be followed by a newline, `}` or end of file.
-    fn expect_statement_end(&self) -> Result<(), ParseError> {
-        match self.peek() {
-            Some(t)
-                if !t.newline_before
-                    && !matches!(t.kind, TokenKind::Eof | TokenKind::RightBrace) =>
-            {
-                Err(ParseError {
-                    message: format!("expected end of statement, got {}", describe(t)),
-                    span: t.span.clone(),
-                })
+    fn expect_name(&mut self) -> ParseResult<Ident> {
+        if !self.at(TokenKind::Identifier) {
+            let mut diagnostic = self.unexpected("expected a name");
+            if is_reserved(&self.peek().kind) {
+                diagnostic =
+                    diagnostic.with_help("this word is reserved and cannot be used as a name");
             }
-            _ => Ok(()),
+            return Err(diagnostic);
+        }
+        let token = self.advance();
+        Ok(Ident {
+            name: token.value,
+            span: token.span,
+        })
+    }
+
+    // ================================================================
+    // DIAGNOSTICS AND RECOVERY
+    // ================================================================
+
+    fn error_at(&self, span: Span, message: impl Into<String>) -> Diagnostic {
+        Diagnostic::new(Category::Syntax, span, message)
+    }
+
+    /// "<expected>, got <current token>".
+    fn unexpected(&self, expected: &str) -> Diagnostic {
+        let token = self.peek();
+        if token.kind == TokenKind::Semicolon {
+            return self
+                .error_at(token.span, "semicolons are not supported")
+                .with_help("end a statement with a newline");
+        }
+        let diagnostic = self.error_at(token.span, format!("{expected}, got {}", describe(token)));
+        if token.newline_before && starts_continuation(&token.kind) {
+            diagnostic.with_help(
+                "a line starting with an operator does not continue the line above; \
+                 end that line with the operator, or use parentheses",
+            )
+        } else {
+            diagnostic
         }
     }
 
-    /// Enter one level of nesting. Callers decrement `depth` on success; after
-    /// an error the whole parse is abandoned, so no unwinding is needed.
-    fn enter_nesting(&mut self) -> Result<(), ParseError> {
+    fn report(&mut self, diagnostic: Diagnostic) {
+        let start = diagnostic.span.start;
+        let repeated = self
+            .diagnostics
+            .last()
+            .is_some_and(|d| d.span.start == start);
+        if self.diagnostics.len() < MAX_DIAGNOSTICS && !repeated && !self.already_reported(start) {
+            self.diagnostics.push(diagnostic);
+        }
+    }
+
+    /// True if a syntax error at `start` would only restate a lexical error.
+    fn already_reported(&self, start: usize) -> bool {
+        let Ok(index) = self.tokens.binary_search_by_key(&start, |t| t.span.start) else {
+            return false;
+        };
+        match self.tokens[index].kind {
+            TokenKind::Error => true,
+            // An unterminated string swallows the rest of the file.
+            TokenKind::Eof => index.checked_sub(1).is_some_and(|i| {
+                self.tokens[i].kind == TokenKind::Error && self.tokens[i].value == "\""
+            }),
+            _ => false,
+        }
+    }
+
+    /// Skip the rest of a failed statement that began at token `start`.
+    ///
+    /// Stops before a token that starts a new line, or before the `}` that
+    /// closes the current block. Brace groups are skipped whole. Always makes
+    /// progress unless the current token is that closing `}`.
+    fn synchronize(&mut self, start: usize, in_block: bool) {
+        let failed_if = self.tokens[start].kind == TokenKind::If;
+        let mut braces = 0usize;
+        if self.position == start {
+            if in_block && self.at(TokenKind::RightBrace) {
+                return;
+            }
+            if self.advance().kind == TokenKind::LeftBrace {
+                braces = 1;
+            }
+        }
+        while !self.at(TokenKind::Eof) {
+            if braces == 0 {
+                let token = self.peek();
+                if in_block && token.kind == TokenKind::RightBrace {
+                    return;
+                }
+                // A line starting with `{`, or with the `else` of a failed
+                // `if`, belongs to what failed.
+                let belongs = token.kind == TokenKind::LeftBrace
+                    || (failed_if && token.kind == TokenKind::Else);
+                if token.newline_before && !belongs {
+                    return;
+                }
+            }
+            match self.advance().kind {
+                TokenKind::LeftBrace => braces += 1,
+                TokenKind::RightBrace => braces = braces.saturating_sub(1),
+                _ => {}
+            }
+        }
+    }
+
+    /// Enter one level of nesting. On success the caller must decrement
+    /// `depth` when it leaves, whether or not parsing inside succeeded.
+    fn enter_nesting(&mut self) -> ParseResult<()> {
         if self.depth == MAX_NESTING_DEPTH {
-            return Err(ParseError {
-                message: format!("nesting is too deep (limit {})", MAX_NESTING_DEPTH),
-                span: self.current_span(),
-            });
+            return Err(Diagnostic::new(
+                Category::Limit,
+                self.peek().span,
+                format!("maximum expression nesting exceeded (limit {MAX_NESTING_DEPTH})"),
+            ));
         }
         self.depth += 1;
         Ok(())
@@ -138,296 +219,161 @@ impl Parser {
     // TOP-LEVEL
     // ================================================================
 
-    /// Parse the entire program: a list of statements followed by EOF.
-    pub fn parse(&mut self) -> Result<Program, ParseError> {
-        let mut statements = Vec::new();
-
-        while self.peek_kind() != Some(&TokenKind::Eof) {
-            statements.push(self.parse_statement()?);
-            self.expect_statement_end()?;
-        }
-
-        Ok(Program { statements })
+    /// Parse the entire program.
+    ///
+    /// Statements that fail to parse are left out of the returned program, so
+    /// it is only complete when no diagnostics are returned.
+    pub fn parse(&mut self) -> (Program, Vec<Diagnostic>) {
+        let statements = self.parse_statements(false);
+        let end = self.tokens.last().map_or(0, |t| t.span.end);
+        let program = Program {
+            statements,
+            span: Span::new(0, end),
+        };
+        (program, std::mem::take(&mut self.diagnostics))
     }
 
     // ================================================================
     // STATEMENTS
     // ================================================================
 
-    /// Dispatch to the correct statement parser based on the current token.
-    fn parse_statement(&mut self) -> Result<Stmt, ParseError> {
-        match self.peek_kind() {
-            Some(TokenKind::Let) => self.parse_let_stmt(),
-            Some(TokenKind::Const) => self.parse_const_stmt(),
-            Some(TokenKind::Print) => self.parse_print_stmt(),
-            Some(TokenKind::Agent) => self.parse_agent_decl(),
-            Some(TokenKind::Spawn) => self.parse_spawn_stmt(),
-            Some(TokenKind::If) => self.parse_if_stmt(),
-            // NEW: any expression can be a statement
-            Some(_) => {
-                let expr = self.parse_expression()?;
-                Ok(Stmt::ExprStmt(expr))
+    /// Statements up to end of file, or up to `}` inside a block.
+    fn parse_statements(&mut self, in_block: bool) -> Vec<Stmt> {
+        let mut statements = Vec::new();
+        // True once a statement has been attempted in this list. A new line
+        // beginning with `-` then cannot start a statement: it would silently
+        // split `let x = 1` / `- 2` in two. Parentheses are the way to write it.
+        let mut follows_statement = false;
+        loop {
+            if self.diagnostics.len() >= MAX_DIAGNOSTICS {
+                self.position = self.tokens.len() - 1;
             }
-            None => Err(ParseError {
-                message: String::from("unexpected end of input"),
-                span: self.end_span(),
-            }),
+            match self.peek().kind {
+                TokenKind::Eof => break,
+                TokenKind::RightBrace if in_block => break,
+                _ => {}
+            }
+            let start = self.position;
+            let line_starts_with_minus =
+                follows_statement && self.at(TokenKind::Minus) && self.peek().newline_before;
+            follows_statement = true;
+            let outcome = if line_starts_with_minus {
+                Err(self.unexpected("expected expression"))
+            } else {
+                match self.parse_statement() {
+                    Ok(statement) => {
+                        statements.push(statement);
+                        self.expect_statement_end()
+                    }
+                    Err(diagnostic) => Err(diagnostic),
+                }
+            };
+            if let Err(diagnostic) = outcome {
+                self.report(diagnostic);
+                self.synchronize(start, in_block);
+            }
+        }
+        statements
+    }
+
+    /// A statement must be followed by a newline, `}` or end of file.
+    fn expect_statement_end(&self) -> ParseResult<()> {
+        let token = self.peek();
+        if token.newline_before || matches!(token.kind, TokenKind::Eof | TokenKind::RightBrace) {
+            Ok(())
+        } else {
+            Err(self.unexpected("expected end of statement"))
         }
     }
 
-    /// { <statement>* }
-    fn parse_block(&mut self) -> Result<Vec<Stmt>, ParseError> {
-        self.enter_nesting()?;
-        self.expect(TokenKind::LeftBrace)?;
-
-        let mut body = Vec::new();
-        while !matches!(
-            self.peek_kind(),
-            None | Some(TokenKind::Eof | TokenKind::RightBrace)
-        ) {
-            body.push(self.parse_statement()?);
-            self.expect_statement_end()?;
-        }
-
-        self.expect(TokenKind::RightBrace)?;
-        self.depth -= 1;
-        Ok(body)
+    /// Dispatch to the correct statement parser based on the current token.
+    fn parse_statement(&mut self) -> ParseResult<Stmt> {
+        let start = self.peek().span;
+        let kind = match self.peek().kind {
+            TokenKind::Let => StmtKind::Let(self.parse_binding()?),
+            TokenKind::Const => StmtKind::Const(self.parse_binding()?),
+            TokenKind::Print => {
+                self.advance();
+                StmtKind::Print(self.parse_expression()?)
+            }
+            TokenKind::If => StmtKind::If(self.parse_if()?),
+            TokenKind::Else => {
+                return Err(self.error_at(start, "'else' without a matching 'if'"));
+            }
+            TokenKind::RightBrace => return Err(self.error_at(start, "unmatched '}'")),
+            ref kind if is_reserved_for_agents(kind) => {
+                let word = &self.peek().value;
+                return Err(self
+                    .error_at(start, format!("'{word}' is reserved but not supported yet"))
+                    .with_help("agent features are planned; see docs/design/agents.md"));
+            }
+            // Any expression can be a statement.
+            _ => StmtKind::Expr(self.parse_expression()?),
+        };
+        Ok(Stmt {
+            kind,
+            span: start.to(self.previous_span()),
+        })
     }
 
-    /// let x = <expr>
-    /// let x: <type> = <expr>
-    fn parse_let_stmt(&mut self) -> Result<Stmt, ParseError> {
-        self.expect(TokenKind::Let)?;
-        let name = self.expect(TokenKind::Identifier)?.value.clone();
+    /// (let | const) <name> [: <type>] = <expr>
+    fn parse_binding(&mut self) -> ParseResult<Binding> {
+        self.advance(); // consume 'let' or 'const'
+        let name = self.expect_name()?;
 
         // CONCEPT: Option — the type annotation might not exist.
         // "let x = 10" has no annotation → None
-        // "let x: i32 = 10" has one → Some(TypeAnnotation::I32)
-        let type_annotation = if self.peek_kind() == Some(&TokenKind::Colon) {
+        // "let x: i32 = 10" has one → Some(..)
+        let ty = if self.at(TokenKind::Colon) {
             self.advance(); // consume ':'
-            Some(self.parse_type_annotation()?)
+            Some(self.parse_type()?)
         } else {
             None
         };
 
         self.expect(TokenKind::Equals)?;
         let value = self.parse_expression()?;
-
-        Ok(Stmt::Let(LetStmt {
-            name,
-            type_annotation,
-            value,
-        }))
+        Ok(Binding { name, ty, value })
     }
 
-    /// const MAX = <expr>
-    fn parse_const_stmt(&mut self) -> Result<Stmt, ParseError> {
-        self.expect(TokenKind::Const)?;
-        let name = self.expect(TokenKind::Identifier)?.value.clone();
-
-        let type_annotation = if self.peek_kind() == Some(&TokenKind::Colon) {
-            self.advance();
-            Some(self.parse_type_annotation()?)
-        } else {
-            None
-        };
-
-        self.expect(TokenKind::Equals)?;
-        let value = self.parse_expression()?;
-
-        Ok(Stmt::Const(LetStmt {
-            name,
-            type_annotation,
-            value,
-        }))
-    }
-
-    /// print <expr>
-    fn parse_print_stmt(&mut self) -> Result<Stmt, ParseError> {
-        self.expect(TokenKind::Print)?;
-        let value = self.parse_expression()?;
-        Ok(Stmt::Print(PrintStmt { value }))
-    }
-
-    /// spawn <identifier>
-    fn parse_spawn_stmt(&mut self) -> Result<Stmt, ParseError> {
-        self.expect(TokenKind::Spawn)?;
-        let agent_name = self.expect(TokenKind::Identifier)?.value.clone();
-
-        Ok(Stmt::Spawn(SpawnStmt { agent_name }))
-    }
-
-    /// agent <name> { <body> }
-    fn parse_agent_decl(&mut self) -> Result<Stmt, ParseError> {
-        self.expect(TokenKind::Agent)?;
-        let name = self.expect(TokenKind::Identifier)?.value.clone();
-        self.expect(TokenKind::LeftBrace)?;
-
-        let mut tools = Vec::new();
-        let mut budget = None;
-        let mut capabilities = Vec::new();
-
-        // Parse body fields until we see }
-        let mut seen = Vec::new();
-        while self.peek_kind() != Some(&TokenKind::RightBrace) {
-            let (field_name, field_span) = self.parse_field_name("agent", &mut seen)?;
-            self.expect(TokenKind::Equals)?;
-
-            match field_name.as_str() {
-                "tools" => {
-                    self.expect(TokenKind::LeftBracket)?;
-                    loop {
-                        tools.push(self.expect(TokenKind::Identifier)?.value.clone());
-                        if self.peek_kind() == Some(&TokenKind::Comma) {
-                            self.advance();
-                        } else {
-                            break;
-                        }
-                    }
-                    self.expect(TokenKind::RightBracket)?;
-                }
-                "budget" => {
-                    budget = Some(self.parse_budget()?);
-                }
-                "capabilities" => {
-                    self.expect(TokenKind::LeftBracket)?;
-                    loop {
-                        capabilities.push(self.expect(TokenKind::Identifier)?.value.clone());
-                        if self.peek_kind() == Some(&TokenKind::Comma) {
-                            self.advance();
-                        } else {
-                            break;
-                        }
-                    }
-                    self.expect(TokenKind::RightBracket)?;
-                }
-                other => {
-                    return Err(ParseError {
-                        message: format!("unknown agent field '{}'", other),
-                        span: field_span,
-                    });
-                }
-            }
-        }
-
-        self.expect(TokenKind::RightBrace)?;
-
-        Ok(Stmt::Agent(AgentDecl {
-            name,
-            tools,
-            budget,
-            capabilities,
-        }))
-    }
-
-    /// Reads a field name inside `agent` or `budget`, rejecting repeats.
-    fn parse_field_name(
-        &mut self,
-        owner: &str,
-        seen: &mut Vec<String>,
-    ) -> Result<(String, Span), ParseError> {
-        let token = self.expect(TokenKind::Identifier)?;
-        let (name, span) = (token.value.clone(), token.span.clone());
-        if seen.contains(&name) {
-            return Err(ParseError {
-                message: format!("duplicate {} field '{}'", owner, name),
-                span,
-            });
-        }
-        seen.push(name.clone());
-        Ok((name, span))
-    }
-
-    /// { time = 30s tool_calls = 10 }
-    ///
-    /// Fields are not comma-separated.
-    fn parse_budget(&mut self) -> Result<Budget, ParseError> {
-        self.expect(TokenKind::LeftBrace)?;
-
-        let mut time_secs = None;
-        let mut tool_calls = None;
-        let mut seen = Vec::new();
-
-        while self.peek_kind() != Some(&TokenKind::RightBrace) {
-            let (field, field_span) = self.parse_field_name("budget", &mut seen)?;
-            self.expect(TokenKind::Equals)?;
-
-            match field.as_str() {
-                "time" => time_secs = Some(self.parse_duration_secs()?),
-                "tool_calls" => {
-                    let num_token = self.expect(TokenKind::Integer)?;
-                    tool_calls = Some(num_token.value.parse().map_err(|_| ParseError {
-                        message: format!("invalid number '{}'", num_token.value),
-                        span: num_token.span.clone(),
-                    })?);
-                }
-                other => {
-                    return Err(ParseError {
-                        message: format!("unknown budget field '{}'", other),
-                        span: field_span,
-                    });
-                }
-            }
-        }
-
-        self.expect(TokenKind::RightBrace)?;
-        Ok(Budget {
-            time_secs,
-            tool_calls,
-        })
-    }
-
-    /// <integer> (s | m), converted to seconds.
-    fn parse_duration_secs(&mut self) -> Result<u64, ParseError> {
-        let num_token = self.expect(TokenKind::Integer)?;
-        let num_span = num_token.span.clone();
-        let num: u64 = num_token.value.parse().map_err(|_| ParseError {
-            message: format!("invalid number '{}'", num_token.value),
-            span: num_span.clone(),
-        })?;
-
-        // The unit is lexed as an identifier.
-        let fallback = self.end_span();
-        let unit = self.advance().ok_or(ParseError {
-            message: String::from("expected duration unit (s or m)"),
-            span: fallback,
-        })?;
-
-        let seconds_per_unit = match (&unit.kind, unit.value.as_str()) {
-            (TokenKind::Identifier, "s") => 1,
-            (TokenKind::Identifier, "m") => 60,
-            _ => {
-                return Err(ParseError {
-                    message: format!("expected duration unit (s or m), got {}", describe(unit)),
-                    span: unit.span.clone(),
-                });
-            }
-        };
-
-        num.checked_mul(seconds_per_unit).ok_or(ParseError {
-            message: String::from("duration is too large"),
-            span: num_span,
-        })
-    }
-
-    /// if <condition> { <body> } (else { <body> })?
-    fn parse_if_stmt(&mut self) -> Result<Stmt, ParseError> {
-        self.expect(TokenKind::If)?;
+    /// if <condition> <block> [else <block>]
+    fn parse_if(&mut self) -> ParseResult<IfStmt> {
+        self.advance(); // consume 'if'
         let condition = self.parse_expression()?;
-        let then_body = self.parse_block()?;
+        let then_block = self.parse_block()?;
 
-        let else_body = if self.peek_kind() == Some(&TokenKind::Else) {
+        // `else` may start a new line: it cannot begin a statement, so there
+        // is nothing else it could mean.
+        let else_block = if self.at(TokenKind::Else) {
             self.advance();
             Some(self.parse_block()?)
         } else {
             None
         };
 
-        Ok(Stmt::If(IfStmt {
+        Ok(IfStmt {
             condition,
-            then_body,
-            else_body,
-        }))
+            then_block,
+            else_block,
+        })
+    }
+
+    /// { <statement>* }
+    fn parse_block(&mut self) -> ParseResult<Block> {
+        self.enter_nesting()?;
+        let block = self.parse_braced_statements();
+        self.depth -= 1;
+        block
+    }
+
+    fn parse_braced_statements(&mut self) -> ParseResult<Block> {
+        let open = self.expect(TokenKind::LeftBrace)?.span;
+        let statements = self.parse_statements(true);
+        let close = self.expect(TokenKind::RightBrace)?.span;
+        Ok(Block {
+            statements,
+            span: open.to(close),
+        })
     }
 
     // ================================================================
@@ -449,188 +395,270 @@ impl Parser {
     ///
     /// `parse_expression` starts a new expression; parentheses re-enter at
     /// `parse_comparison` so their operators count toward the same limit.
-    fn parse_expression(&mut self) -> Result<Expr, ParseError> {
+    fn parse_expression(&mut self) -> ParseResult<Expr> {
         self.operators = 0;
+        self.parens = 0;
         self.parse_comparison()
     }
 
-    /// Consume a binary operator, enforcing the per-expression limit.
-    fn consume_operator(&mut self) -> Result<(), ParseError> {
-        if self.operators == MAX_OPERATORS_PER_EXPRESSION {
-            return Err(ParseError {
-                message: format!(
-                    "expression has too many operators (limit {})",
-                    MAX_OPERATORS_PER_EXPRESSION
-                ),
-                span: self.current_span(),
-            });
-        }
-        self.operators += 1;
-        self.advance();
-        Ok(())
+    /// Whether the current token may extend an expression that is already
+    /// complete. On a new line it may only do so inside parentheses.
+    fn can_continue(&self) -> bool {
+        self.parens > 0 || !self.peek().newline_before
     }
 
-    fn parse_comparison(&mut self) -> Result<Expr, ParseError> {
+    /// Consume a binary operator, enforcing the per-expression limit.
+    fn consume_operator(&mut self, kind: BinaryOpKind) -> ParseResult<BinaryOp> {
+        if self.operators == MAX_OPERATORS_PER_EXPRESSION {
+            return Err(self.error_at(
+                self.peek().span,
+                format!("expression has too many operators (limit {MAX_OPERATORS_PER_EXPRESSION})"),
+            ));
+        }
+        self.operators += 1;
+        Ok(BinaryOp {
+            kind,
+            span: self.advance().span,
+        })
+    }
+
+    fn parse_comparison(&mut self) -> ParseResult<Expr> {
         let mut left = self.parse_addition()?;
 
         loop {
-            let op = match self.peek_kind() {
-                Some(TokenKind::EqualsEquals) => BinaryOp::Eq,
-                Some(TokenKind::BangEquals) => BinaryOp::NotEq,
-                Some(TokenKind::Less) => BinaryOp::Less,
-                Some(TokenKind::Greater) => BinaryOp::Greater,
-                Some(TokenKind::LessEquals) => BinaryOp::LessEq,
-                Some(TokenKind::GreaterEquals) => BinaryOp::GreaterEq,
+            let kind = match self.peek().kind {
+                TokenKind::EqualsEquals => BinaryOpKind::Eq,
+                TokenKind::BangEquals => BinaryOpKind::NotEq,
+                TokenKind::Less => BinaryOpKind::Less,
+                TokenKind::Greater => BinaryOpKind::Greater,
+                TokenKind::LessEquals => BinaryOpKind::LessEq,
+                TokenKind::GreaterEquals => BinaryOpKind::GreaterEq,
                 _ => break,
             };
-            self.consume_operator()?;
+            if !self.can_continue() {
+                break;
+            }
+            let op = self.consume_operator(kind)?;
             let right = self.parse_addition()?;
-            left = Expr::Binary {
-                left: Box::new(left),
-                op,
-                right: Box::new(right),
-            };
+            left = binary(left, op, right);
         }
 
         Ok(left)
     }
 
-    fn parse_addition(&mut self) -> Result<Expr, ParseError> {
+    fn parse_addition(&mut self) -> ParseResult<Expr> {
         let mut left = self.parse_multiplication()?;
 
         loop {
-            let op = match self.peek_kind() {
-                Some(TokenKind::Plus) => BinaryOp::Add,
-                Some(TokenKind::Minus) => BinaryOp::Sub,
+            let kind = match self.peek().kind {
+                TokenKind::Plus => BinaryOpKind::Add,
+                TokenKind::Minus => BinaryOpKind::Sub,
                 _ => break,
             };
-            self.consume_operator()?;
+            if !self.can_continue() {
+                break;
+            }
+            let op = self.consume_operator(kind)?;
             let right = self.parse_multiplication()?;
-            left = Expr::Binary {
-                left: Box::new(left),
-                op,
-                right: Box::new(right),
-            };
+            left = binary(left, op, right);
         }
 
         Ok(left)
     }
 
-    fn parse_multiplication(&mut self) -> Result<Expr, ParseError> {
-        let mut left = self.parse_primary()?;
+    fn parse_multiplication(&mut self) -> ParseResult<Expr> {
+        let mut left = self.parse_unary()?;
 
         loop {
-            let op = match self.peek_kind() {
-                Some(TokenKind::Star) => BinaryOp::Mul,
-                Some(TokenKind::Slash) => BinaryOp::Div,
+            let kind = match self.peek().kind {
+                TokenKind::Star => BinaryOpKind::Mul,
+                TokenKind::Slash => BinaryOpKind::Div,
                 _ => break,
             };
-            self.consume_operator()?;
-            let right = self.parse_primary()?;
-            left = Expr::Binary {
-                left: Box::new(left),
-                op,
-                right: Box::new(right),
-            };
+            if !self.can_continue() {
+                break;
+            }
+            let op = self.consume_operator(kind)?;
+            let right = self.parse_unary()?;
+            left = binary(left, op, right);
         }
 
         Ok(left)
+    }
+
+    /// `-` <unary> | <primary>
+    ///
+    /// Negation binds tighter than `*`, so `-2 * 3` is `(-2) * 3`. Each `-`
+    /// recurses, so it counts toward the nesting limit like a parenthesis.
+    fn parse_unary(&mut self) -> ParseResult<Expr> {
+        // A newline before `-` is allowed here: an expression that is still
+        // missing its first operand may start on a new line.
+        if !self.at(TokenKind::Minus) {
+            return self.parse_primary();
+        }
+        let minus = self.peek().span;
+        self.enter_nesting()?;
+        self.advance(); // consume '-'
+        let operand = self.parse_unary();
+        self.depth -= 1;
+        let operand = operand?;
+        Ok(Expr {
+            span: minus.to(operand.span),
+            kind: ExprKind::Negate(Box::new(operand)),
+        })
     }
 
     /// Primary expressions: literals, identifiers, member access, grouped expressions.
-    fn parse_primary(&mut self) -> Result<Expr, ParseError> {
-        let token = self.peek().ok_or_else(|| ParseError {
-            message: String::from("unexpected end of input"),
-            span: self.end_span(),
-        })?;
-
-        match &token.kind {
+    fn parse_primary(&mut self) -> ParseResult<Expr> {
+        let span = self.peek().span;
+        let kind = match self.peek().kind {
             TokenKind::Integer => {
-                let value: i32 = token.value.parse().map_err(|_| ParseError {
-                    message: format!("invalid integer '{}'", token.value),
-                    span: token.span.clone(),
-                })?;
+                // The lexer only produces digits, so failure means too large.
+                let value = self
+                    .peek()
+                    .value
+                    .parse::<i64>()
+                    .map_err(|_| self.error_at(span, "integer literal is too large"))?;
                 self.advance();
-                Ok(Expr::IntLiteral(value))
+                ExprKind::Int(value.unsigned_abs())
             }
-            TokenKind::String => {
-                let value = token.value.clone();
-                self.advance();
-                Ok(Expr::StringLiteral(value))
-            }
+            TokenKind::String => ExprKind::String(self.advance().value),
             TokenKind::True => {
                 self.advance();
-                Ok(Expr::BoolLiteral(true))
+                ExprKind::Bool(true)
             }
             TokenKind::False => {
                 self.advance();
-                Ok(Expr::BoolLiteral(false))
+                ExprKind::Bool(false)
             }
-            TokenKind::Identifier => {
-                let name = token.value.clone();
-                self.advance();
+            TokenKind::Identifier => return self.parse_name_or_member(),
+            TokenKind::LeftParen => return self.parse_parenthesized(),
+            _ => return Err(self.unexpected("expected expression")),
+        };
+        Ok(Expr { kind, span })
+    }
 
-                // Check for member access: expr.field
-                if self.peek_kind() == Some(&TokenKind::Dot) {
-                    self.advance(); // consume '.'
-                    let field_token = self.expect(TokenKind::Identifier)?;
-                    return Ok(Expr::MemberAccess {
-                        object: Box::new(Expr::Identifier(name)),
-                        field: field_token.value.clone(),
-                    });
-                }
+    /// <name> [. <field>]
+    fn parse_name_or_member(&mut self) -> ParseResult<Expr> {
+        let token = self.advance();
+        let name = Expr {
+            kind: ExprKind::Name(token.value),
+            span: token.span,
+        };
 
-                Ok(Expr::Identifier(name))
-            }
-            TokenKind::LeftParen => {
-                self.enter_nesting()?;
-                self.advance(); // consume '('
-                let expr = self.parse_comparison()?;
-                self.expect(TokenKind::RightParen)?;
-                self.depth -= 1;
-                Ok(expr)
-            }
-            _ => Err(ParseError {
-                message: format!("expected expression, got {}", describe(token)),
-                span: token.span.clone(),
-            }),
+        if !self.at(TokenKind::Dot) || !self.can_continue() {
+            return Ok(name);
         }
+        self.advance(); // consume '.'
+        let field = self.expect_name()?;
+        Ok(Expr {
+            span: name.span.to(field.span),
+            kind: ExprKind::Member {
+                object: Box::new(name),
+                field,
+            },
+        })
+    }
+
+    /// ( <expr> )
+    fn parse_parenthesized(&mut self) -> ParseResult<Expr> {
+        self.enter_nesting()?;
+        let open = self.advance().span; // consume '('
+        self.parens += 1;
+        let result = self.parse_comparison().and_then(|inner| {
+            let close = self.expect(TokenKind::RightParen)?.span;
+            Ok(Expr {
+                kind: ExprKind::Paren(Box::new(inner)),
+                span: open.to(close),
+            })
+        });
+        self.parens -= 1;
+        self.depth -= 1;
+        result
     }
 
     // ================================================================
     // TYPE ANNOTATIONS
     // ================================================================
 
-    fn parse_type_annotation(&mut self) -> Result<TypeAnnotation, ParseError> {
-        let fallback = self.end_span();
-        let token = self.advance().ok_or(ParseError {
-            message: String::from("expected type, got end of file"),
-            span: fallback,
-        })?;
-
-        if token.kind != TokenKind::Identifier {
-            return Err(ParseError {
-                message: format!("expected type, got {}", describe(token)),
-                span: token.span.clone(),
-            });
+    fn parse_type(&mut self) -> ParseResult<TypeExpr> {
+        if !self.at(TokenKind::Identifier) {
+            return Err(self.unexpected("expected type"));
         }
-
-        let ty = match token.value.as_str() {
-            "i32" => TypeAnnotation::I32,
-            "f64" => TypeAnnotation::F64,
-            "string" => TypeAnnotation::Str,
-            "bool" => TypeAnnotation::Bool,
-            name => TypeAnnotation::Named(name.to_string()),
+        let token = self.advance();
+        let kind = match token.value.as_str() {
+            "i32" => TypeKind::I32,
+            "i64" => TypeKind::I64,
+            "f64" => TypeKind::F64,
+            "bool" => TypeKind::Bool,
+            "string" => TypeKind::String,
+            "unit" => TypeKind::Unit,
+            _ => TypeKind::Named(token.value),
         };
-
-        Ok(ty)
+        Ok(TypeExpr {
+            kind,
+            span: token.span,
+        })
     }
 }
+
+fn binary(left: Expr, op: BinaryOp, right: Expr) -> Expr {
+    Expr {
+        span: left.span.to(right.span),
+        kind: ExprKind::Binary {
+            left: Box::new(left),
+            op,
+            right: Box::new(right),
+        },
+    }
+}
+
+/// Words with no grammar yet, kept reserved for the agent design.
+fn is_reserved_for_agents(kind: &TokenKind) -> bool {
+    use TokenKind::*;
+    matches!(kind, Agent | Behavior | On | Message | Spawn | Send)
+}
+
+fn is_reserved(kind: &TokenKind) -> bool {
+    use TokenKind::*;
+    is_reserved_for_agents(kind) || matches!(kind, Let | Const | Print | If | Else | True | False)
+}
+
+/// Tokens that could only be read as extending the expression before them.
+fn starts_continuation(kind: &TokenKind) -> bool {
+    use TokenKind::*;
+    matches!(
+        kind,
+        Plus | Minus
+            | Star
+            | Slash
+            | EqualsEquals
+            | BangEquals
+            | Less
+            | Greater
+            | LessEquals
+            | GreaterEquals
+            | Dot
+    )
+}
+
+/// How the parser names a token kind it was expecting.
+fn spelling(kind: &TokenKind) -> &'static str {
+    match kind {
+        TokenKind::Equals => "'='",
+        TokenKind::LeftBrace => "'{'",
+        TokenKind::RightBrace => "'}'",
+        TokenKind::RightParen => "')'",
+        _ => "a different token",
+    }
+}
+
 /// Human-readable name of a token, for error messages.
 fn describe(token: &Token) -> String {
     match token.kind {
         TokenKind::Eof => String::from("end of file"),
         TokenKind::String => String::from("a string literal"),
+        TokenKind::Error => String::from("invalid input"),
         _ => format!("'{}'", token.value),
     }
 }
@@ -647,15 +675,12 @@ mod tests {
 
         assert_eq!(program.statements.len(), 1);
 
-        match &program.statements[0] {
-            Stmt::Let(stmt) => {
-                assert_eq!(stmt.name, "x");
-                match &stmt.value {
-                    Expr::IntLiteral(val) => assert_eq!(*val, 10),
-                    other => panic!("Expected IntLiteral(10), got {:?}", other),
-                }
+        match &program.statements[0].kind {
+            StmtKind::Let(binding) => {
+                assert_eq!(binding.name.name, "x");
+                assert_eq!(binding.value.kind, ExprKind::Int(10));
             }
-            other => panic!("Expected Stmt::Let, got {:?}", other),
+            other => panic!("Expected a let statement, got {:?}", other),
         }
     }
 
@@ -666,64 +691,29 @@ mod tests {
 
         assert_eq!(program.statements.len(), 1);
 
-        let expr = match &program.statements[0] {
-            Stmt::ExprStmt(expr) => expr,
-            other => panic!("Expected Stmt::ExprStmt, got {:?}", other),
+        let StmtKind::Expr(expr) = &program.statements[0].kind else {
+            panic!("Expected an expression statement");
         };
+        let ExprKind::Binary { left, op, right } = &expr.kind else {
+            panic!("Expected a binary expression, got {:?}", expr);
+        };
+        assert_eq!(op.kind, BinaryOpKind::Add);
+        assert_eq!(left.kind, ExprKind::Int(2));
 
-        match expr {
-            Expr::Binary { left, op, right } => {
-                assert_eq!(op, &BinaryOp::Add);
-
-                match left.as_ref() {
-                    Expr::IntLiteral(val) => assert_eq!(*val, 2),
-                    other => panic!("Expected IntLiteral(2), got {:?}", other),
-                }
-
-                match right.as_ref() {
-                    Expr::Binary {
-                        left: r_left,
-                        op: r_op,
-                        right: r_right,
-                    } => {
-                        assert_eq!(r_op, &BinaryOp::Mul);
-                        match r_left.as_ref() {
-                            Expr::IntLiteral(val) => assert_eq!(*val, 3),
-                            other => panic!("Expected IntLiteral(3), got {:?}", other),
-                        }
-                        match r_right.as_ref() {
-                            Expr::IntLiteral(val) => assert_eq!(*val, 4),
-                            other => panic!("Expected IntLiteral(4), got {:?}", other),
-                        }
-                    }
-                    other => panic!("Expected multiplication on right, got {:?}", other),
-                }
-            }
-            other => panic!("Expected Expr::Binary, got {:?}", other),
-        }
+        let ExprKind::Binary { left, op, right } = &right.kind else {
+            panic!("Expected multiplication on the right, got {:?}", right);
+        };
+        assert_eq!(op.kind, BinaryOpKind::Mul);
+        assert_eq!(left.kind, ExprKind::Int(3));
+        assert_eq!(right.kind, ExprKind::Int(4));
     }
 
     #[test]
-    fn test_parse_agent_declaration() {
-        let code = r#"
-agent researcher {
-    tools = [web_search]
-    budget = { time = 30s }
-}
-"#;
-        let program = parse_source(code).expect("Failed to parse agent declaration");
+    fn test_agent_syntax_is_reserved() {
+        let code = "agent researcher {\n    tools = [web_search]\n}\n";
+        let diagnostics = parse_source(code).expect_err("agent syntax was removed");
 
-        assert_eq!(program.statements.len(), 1);
-
-        match &program.statements[0] {
-            Stmt::Agent(agent) => {
-                assert_eq!(agent.name, "researcher");
-                assert_eq!(agent.tools, vec!["web_search"]);
-
-                let budget = agent.budget.as_ref().expect("Expected budget block");
-                assert_eq!(budget.time_secs, Some(30));
-            }
-            other => panic!("Expected Stmt::Agent, got {:?}", other),
-        }
+        assert_eq!(diagnostics.len(), 1);
+        assert!(diagnostics[0].message.contains("'agent' is reserved"));
     }
 }

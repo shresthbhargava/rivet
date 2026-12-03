@@ -54,13 +54,37 @@ fn check_accepts_an_empty_file() {
 #[test]
 fn check_reports_lex_errors_with_position() {
     let out = check("lex_error.rivet", b"print 1\nlet @ = 2\n");
-    assert_rejected(&out, "lex_error.rivet:2:5: error: unexpected character '@'");
+    assert_rejected(&out, "error[lexical]: unexpected character '@'");
+    assert!(stderr(&out).contains("lex_error.rivet:2:5"));
+    assert!(stderr(&out).contains("error: 1 error found"));
 }
 
 #[test]
-fn check_reports_parse_errors_with_position() {
+fn check_shows_the_source_line_for_parse_errors() {
     let out = check("parse_error.rivet", b"let = 2\n");
-    assert_rejected(&out, "parse_error.rivet:1:5: error:");
+    assert_rejected(&out, "error[syntax]: expected a name, got '='");
+    let text = stderr(&out);
+    assert!(text.contains("parse_error.rivet:1:5"), "{text}");
+    assert!(text.contains("1 | let = 2\n  |     ^\n"), "{text}");
+}
+
+#[test]
+fn check_reports_several_errors() {
+    let out = check("several.rivet", b"let = 1\nprint )\nfoo(1)\n");
+    assert_rejected(&out, "error: 3 errors found");
+    for position in [
+        "several.rivet:1:5",
+        "several.rivet:2:7",
+        "several.rivet:3:4",
+    ] {
+        assert!(stderr(&out).contains(position), "{}", stderr(&out));
+    }
+}
+
+#[test]
+fn check_says_when_it_stopped_reporting() {
+    let out = check("many.rivet", "let = 1\n".repeat(500).as_bytes());
+    assert_rejected(&out, "error: stopped after 100 errors");
 }
 
 #[test]

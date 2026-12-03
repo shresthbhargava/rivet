@@ -1,112 +1,131 @@
 //! AST node types for the Rivet programming language.
 //!
 //! The AST (Abstract Syntax Tree) is the structured representation of a program.
-//! The parser produces this from the token stream. Later, the interpreter
-//! walks this tree to execute the program.
+//! The parser produces this from the token stream. Later stages (name
+//! resolution, type checking, execution) walk this tree.
+//!
+//! Every node has a [`Span`] covering exactly the source it was parsed from,
+//! from the first byte of its first token to the last byte of its last token.
+//! A child's span always lies within its parent's. The one exception is
+//! [`Program`], which covers the whole file.
+
+use rivet_lexer::Span;
 
 // ==========================================================================
 // PROGRAM
 // ==========================================================================
 
 /// A Rivet program is a sequence of statements.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Program {
     pub statements: Vec<Stmt>,
+    pub span: Span,
 }
 
 // ==========================================================================
 // STATEMENTS
 // ==========================================================================
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stmt {
+    pub kind: StmtKind,
+    pub span: Span,
+}
+
 /// All possible statement types in Rivet.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Stmt {
-    Let(LetStmt),
-    Const(LetStmt),
-    Print(PrintStmt),
-    Agent(AgentDecl),
-    Spawn(SpawnStmt),
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StmtKind {
+    /// `let x = 10` or `let x: i32 = 10`
+    Let(Binding),
+    /// `const x = 10`
+    Const(Binding),
+    /// `print x`
+    Print(Expr),
+    /// `if condition { ... } else { ... }`
     If(IfStmt),
-    ExprStmt(Expr),
+    /// An expression used as a statement.
+    Expr(Expr),
 }
 
-/// let x = 10
-/// let x: i32 = 10
-#[derive(Debug, Clone, PartialEq)]
-pub struct LetStmt {
-    pub name: String,
-    pub type_annotation: Option<TypeAnnotation>,
+/// The part shared by `let` and `const`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Binding {
+    pub name: Ident,
+    pub ty: Option<TypeExpr>,
     pub value: Expr,
 }
 
-/// print x
-#[derive(Debug, Clone, PartialEq)]
-pub struct PrintStmt {
-    pub value: Expr,
-}
-
-/// agent researcher { tools = [...] budget = { ... } capabilities = [...] }
-#[derive(Debug, Clone, PartialEq)]
-pub struct AgentDecl {
-    pub name: String,
-    pub tools: Vec<String>,
-    pub budget: Option<Budget>,
-    pub capabilities: Vec<String>,
-}
-
-/// budget = { time = 30s tool_calls = 10 }
-#[derive(Debug, Clone, PartialEq)]
-pub struct Budget {
-    pub time_secs: Option<u64>,
-    pub tool_calls: Option<u32>,
-}
-
-/// spawn researcher
-/// (let id = spawn researcher — binding support comes in Phase 8)
-#[derive(Debug, Clone, PartialEq)]
-pub struct SpawnStmt {
-    pub agent_name: String,
-}
-
-/// if condition { ... } else { ... }
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IfStmt {
     pub condition: Expr,
-    pub then_body: Vec<Stmt>,
-    pub else_body: Option<Vec<Stmt>>,
+    pub then_block: Block,
+    pub else_block: Option<Block>,
+}
+
+/// `{ ... }`. The span includes both braces.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Block {
+    pub statements: Vec<Stmt>,
+    pub span: Span,
+}
+
+/// A name written in the source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ident {
+    pub name: String,
+    pub span: Span,
 }
 
 // ==========================================================================
 // EXPRESSIONS
 // ==========================================================================
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Expr {
+    pub kind: ExprKind,
+    pub span: Span,
+}
+
 /// All possible expression types in Rivet.
 ///
 /// CONCEPT: Box<Expr>
-/// BinaryExpr contains two Expr values. But Expr includes BinaryExpr.
-/// This is recursive — a binary expression can contain binary expressions.
-/// In Rust, recursive types must use Box<T> to have a known size.
+/// A binary expression contains two Expr values. But Expr includes binary
+/// expressions. This is recursive — a binary expression can contain binary
+/// expressions. In Rust, recursive types must use Box<T> to have a known size.
 /// Box puts the inner value on the heap and stores a pointer (8 bytes).
-#[derive(Debug, Clone, PartialEq)]
-pub enum Expr {
-    IntLiteral(i32),
-    StringLiteral(String),
-    BoolLiteral(bool),
-    Identifier(String),
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExprKind {
+    /// An integer literal, at most `i64::MAX`. Whether it fits the type it is
+    /// used as is for the type checker to decide.
+    Int(u64),
+    /// A string literal, with escapes already processed.
+    String(String),
+    Bool(bool),
+    Name(String),
     Binary {
         left: Box<Expr>,
         op: BinaryOp,
         right: Box<Expr>,
     },
-    MemberAccess {
+    Member {
         object: Box<Expr>,
-        field: String,
+        field: Ident,
     },
+    /// `-expr`. The span includes the minus sign.
+    Negate(Box<Expr>),
+    /// `( expr )`, kept so that spans include the parentheses.
+    Paren(Box<Expr>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BinaryOp {
+    pub kind: BinaryOpKind,
+    pub span: Span,
 }
 
 /// Binary operators: +, -, *, /, ==, !=, <, >, <=, >=
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BinaryOp {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinaryOpKind {
     Add,
     Sub,
     Mul,
@@ -123,12 +142,21 @@ pub enum BinaryOp {
 // TYPE ANNOTATIONS
 // ==========================================================================
 
-/// Type annotations used in let/const declarations.
+/// A type as written after `:`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TypeAnnotation {
+pub struct TypeExpr {
+    pub kind: TypeKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TypeKind {
     I32,
+    I64,
     F64,
-    Str,
     Bool,
+    String,
+    Unit,
+    /// Any other name. Nothing checks that it exists yet.
     Named(String),
 }

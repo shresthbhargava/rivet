@@ -7,18 +7,20 @@ behavior it covers.
 
 | Area | Status |
 |---|---|
-| Lexer | Implemented for the grammar below |
-| Parser | Implemented for the grammar below; stops at the first error |
-| Syntax tree | Implemented, but nodes carry no source positions |
+| Lexer | Implemented for the grammar below; recovers from errors |
+| Parser | Implemented for the grammar below; recovers from errors |
+| Syntax tree | Implemented; every node has a source span |
+| Diagnostics | Lexical and syntax errors, with source lines |
 | Name resolution and scopes | Not implemented |
 | Type checking | Not implemented; annotations are recorded and ignored |
 | Interpreter and runtime | Not implemented |
 | Functions, loops, assignment | Not implemented |
-| Capabilities | Not implemented. `capabilities = [...]` is parsed and **enforces nothing** |
-| Budgets | Not implemented. `budget = {...}` is parsed and **limits nothing** |
-| Agents | Syntax only; `spawn` does not check that the agent exists |
+| Agents, budgets, capabilities | Not in the grammar; see [design/agents.md](design/agents.md) |
 | `belief<T>`, provenance | Not implemented, no syntax |
 | AI integration | Not implemented |
+
+The type system that is planned but not yet implemented is recorded in
+[design/types.md](design/types.md).
 
 ## Lexical rules
 
@@ -26,74 +28,144 @@ behavior it covers.
 - `#` starts a comment that runs to the end of the line.
 - Identifiers start with a letter or `_`, followed by letters, digits or `_`.
   Non-ASCII letters are allowed.
-- Integers are ASCII digits. As an expression, the largest is `2147483647`.
+- Integers are ASCII digits, at most `9223372036854775807`. Whether a literal
+  fits a narrower type is not checked yet.
 - Strings use double quotes, may span lines, and support `\n`, `\t`, `\\` and `\"`.
-- Reserved words: `agent`, `behavior`, `const`, `else`, `false`, `if`, `let`,
-  `message`, `on`, `print`, `send`, `spawn`, `true`. Of these, `behavior`,
-  `message`, `on` and `send` have no syntax yet.
-- `;` is recognized as a token but no grammar rule accepts it.
-
-Source spans are byte offsets. Lines and columns start at 1, and columns count
-characters.
+- Keywords: `const`, `else`, `false`, `if`, `let`, `print`, `true`.
+- Reserved for later, with no syntax today: `agent`, `behavior`, `message`, `on`,
+  `send`, `spawn`.
 
 ## Grammar
 
 `{ x }` means zero or more, `[ x ]` means optional. `END` is described below.
 
 ```ebnf
-program     = { statement END } ;
-block       = "{" { statement END } "}" ;
+program   = { statement END } ;
+block     = "{" { statement END } "}" ;
 
-statement   = let | const | print | spawn | if | agent | expr ;
-let         = "let"   IDENT [ ":" IDENT ] "=" expr ;
-const       = "const" IDENT [ ":" IDENT ] "=" expr ;
-print       = "print" expr ;
-spawn       = "spawn" IDENT ;
-if          = "if" expr block [ "else" block ] ;
+statement = let | const | print | if | expr ;
+let       = "let"   IDENT [ ":" type ] "=" expr ;
+const     = "const" IDENT [ ":" type ] "=" expr ;
+print     = "print" expr ;
+if        = "if" expr block [ "else" block ] ;
+type      = IDENT ;
 
-agent       = "agent" IDENT "{" { agent_field } "}" ;
-agent_field = "tools" "=" list
-            | "capabilities" "=" list
-            | "budget" "=" budget ;
-list        = "[" IDENT { "," IDENT } "]" ;
-budget      = "{" { "time" "=" INTEGER ( "s" | "m" )
-                  | "tool_calls" "=" INTEGER } "}" ;
-
-expr        = additive { ( "==" | "!=" | "<" | ">" | "<=" | ">=" ) additive } ;
-additive    = term    { ( "+" | "-" ) term } ;
-term        = primary { ( "*" | "/" ) primary } ;
-primary     = INTEGER | STRING | "true" | "false"
-            | IDENT [ "." IDENT ]
-            | "(" expr ")" ;
+expr      = additive { ( "==" | "!=" | "<" | ">" | "<=" | ">=" ) additive } ;
+additive  = term    { ( "+" | "-" ) term } ;
+term      = unary   { ( "*" | "/" ) unary } ;
+unary     = "-" unary | primary ;
+primary   = INTEGER | STRING | "true" | "false"
+          | IDENT [ "." IDENT ]
+          | "(" expr ")" ;
 ```
 
-### Statement ends
+The type names `i32`, `i64`, `f64`, `bool`, `string` and `unit` are recognized.
+Any other name is accepted and recorded as a named type.
+
+## Newlines and statement ends
 
 `END` is satisfied when the next token is on a new line, is `}`, or is the end of
-the file. It consumes nothing. Newlines are otherwise ordinary whitespace, so an
-expression continues onto the next line if that line can extend it:
+the file. It consumes nothing. Semicolons are not supported.
 
-```rivet
-let x = 1
-- 2          # parses as: let x = 1 - 2
+A newline ends a statement **only where the statement could already end**:
+
+1. **An incomplete statement continues.** If something is still required, such as
+   an operand, a name, `=`, a type or a block, it may be on a later line.
+
+   ```rivet
+   let total =
+       first +
+       second
+   ```
+
+2. **Inside parentheses, newlines are ordinary whitespace.**
+
+   ```rivet
+   let total = (first
+       + second)
+   ```
+
+3. **A complete expression does not continue.** A line beginning with an operator
+   or `.` starts a new statement, which is currently an error:
+
+   ```rivet
+   let x = 1
+   - 2          # error: expected expression, got '-'
+   ```
+
+4. **A line beginning with `(` is a new statement**, never a continuation:
+
+   ```rivet
+   print x
+   (y)          # two statements
+   ```
+
+5. **`else` may start a new line.** This is the only token that attaches to a
+   complete construct from a following line; it cannot begin a statement.
+
+Rule 3 also applies to `if` conditions: `if x`, newline, `== 1 {` is an error.
+
+## Syntax tree
+
+Every node records the byte range of the source it came from, from its first
+token to its last. This includes statements, blocks, expressions, operators,
+names and type annotations. Parentheses are kept as their own node. The program
+node covers the whole file.
+
+## Diagnostics
+
+```text
+error[syntax]: expected end of statement, got '('
+ --> example.rivet:1:4
+  |
+1 | foo(1)
+  |    ^
 ```
 
-### Further rules
+- Categories: `lexical` and `syntax`.
+- Lines and columns start at 1. A column counts Unicode characters, not bytes; a
+  tab counts as one. Lines end at `\n`.
+- Characters wider than one terminal cell, such as many CJK characters and emoji,
+  can leave the caret visually misaligned. The reported column is still correct.
+- Control and text-direction characters from the source are shown as `�`.
 
-- A field may appear only once in an `agent` or `budget`.
-- `time` is converted to seconds and must fit in an unsigned 64-bit integer.
-  `tool_calls` must fit in an unsigned 32-bit integer.
-- Blocks and parentheses may nest at most 128 levels in total.
+### Recovery
+
+Several errors can be reported in one run, up to 100 per file. After a syntax
+error the parser skips to the next line, passing over complete `{ ... }` groups,
+so **further errors inside the skipped text are not reported**. A syntax error
+caused only by an already reported lexical error is suppressed.
+
+## Limits
+
+- Blocks, parentheses and unary `-` may nest at most 128 levels in total. Going
+  over is reported as `error[limit]: maximum expression nesting exceeded`.
 - One expression may contain at most 512 binary operators.
+- The parser recurses once per nesting level. A debug build needs about 9 KB of
+  stack per block level, so `rivet` runs on an 8 MiB thread. Release builds need
+  far less. Code that calls the `rivet-parser` library on a small thread must
+  give it a comparable stack.
+
+## Unary minus
+
+`-x` negates an operand. It binds tighter than `*` and `/`, so `-2 * 3` is
+`(-2) * 3`, and it can repeat: `- -1`.
+
+A newline before `-` does not continue a complete statement, exactly as for the
+binary operators. A line beginning with `-` after a finished statement is an
+error; write `(-x)` or join it to the line above. At the start of a block or
+file, or after an operator that still needs an operand, `-` is ordinary:
+
+```rivet
+let x =
+    -1
+```
+
+Negating the literal `9223372036854775808` (the smallest `i64`) is not possible:
+the literal is rejected as too large before the minus is applied.
 
 ## Known limitations
 
-- No unary operators, so negative numbers cannot be written.
-- No `!`, `&&`, `||`, floating-point literals or `else if`. `f64` is accepted as
-  a type name although no `f64` value can be written.
+- No `!`, `&&`, `||`, floating-point literals, unit values or `else if`.
 - Comparisons chain: `1 < 2 < 3` parses as `(1 < 2) < 3`.
 - `a.b.c` and `(a).b` are rejected.
-- Lists cannot be empty and cannot have a trailing comma.
-- Budget fields are not comma-separated.
-- Repeated names inside one list (`tools = [x, x]`) are accepted.
-- Only the first error is reported, without a source snippet.

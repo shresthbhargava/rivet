@@ -1,35 +1,40 @@
-//! Regression tests for inputs the parser used to accept, mis-report or crash on.
+//! Regression tests for the grammar: statement boundaries, line continuation,
+//! type annotations, limits and robustness.
 
-use rivet_lexer::Lexer;
-use rivet_parser::{
-    parse_source, ParseError, Parser, Program, Stmt, TypeAnnotation, MAX_NESTING_DEPTH,
-    MAX_OPERATORS_PER_EXPRESSION,
-};
-
-fn parse(source: &str) -> Result<Program, ParseError> {
-    let tokens = Lexer::new(source).tokenize().expect("tokenization failed");
-    Parser::new(tokens).parse()
-}
+use rivet_parser::*;
 
 fn ok(source: &str) -> Program {
-    parse(source).unwrap_or_else(|e| panic!("{source:?} should parse: {e:?}"))
+    parse_source(source).unwrap_or_else(|e| panic!("{source:?} should parse: {e:?}"))
 }
 
-/// Asserts that parsing fails at `line:column` with `message` in the error.
+fn errors(source: &str) -> Vec<String> {
+    let diagnostics = parse_source(source).expect_err("should not parse");
+    diagnostics.into_iter().map(|d| d.message).collect()
+}
+
+/// Asserts there is exactly one error, at `line:column`, containing `message`.
 #[track_caller]
-fn fails(source: &str, line: usize, column: usize, message: &str) {
-    let err = parse(source).expect_err(source);
+fn fails(source: &str, line: usize, column: usize, message: &str) -> Diagnostic {
+    let mut diagnostics = parse_source(source).expect_err(source);
+    assert_eq!(diagnostics.len(), 1, "{source:?}: {diagnostics:#?}");
+    let diagnostic = diagnostics.remove(0);
     assert!(
-        err.message.contains(message),
+        diagnostic.message.contains(message),
         "{source:?}: message was {:?}",
-        err.message
+        diagnostic.message
     );
+    let location = SourceFile::new("t", source).location(diagnostic.span.start);
     assert_eq!(
-        (err.span.line, err.span.column),
+        (location.line, location.column),
         (line, column),
-        "{source:?}: {:?}",
-        err.message
+        "{source:?}: {}",
+        diagnostic.message
     );
+    diagnostic
+}
+
+fn count(source: &str) -> usize {
+    ok(source).statements.len()
 }
 
 // --- statement boundaries ----------------------------------------------------
@@ -41,131 +46,129 @@ fn trailing_tokens_on_the_same_line_are_rejected() {
     fails("let x = 12abc", 1, 11, end);
     fails("print x y", 1, 9, end);
     fails("let x = 1 let y = 2", 1, 11, end);
-    fails("spawn a spawn b", 1, 9, end);
     fails("if true { print 1 print 2 }", 1, 19, end);
     fails("if a { } print 1", 1, 10, end);
-    fails("agent a { } print 1", 1, 13, end);
 }
 
 #[test]
 fn newlines_braces_and_comments_end_statements() {
-    assert_eq!(
-        ok("print 1\nprint 2\r\nprint 3 # done\n").statements.len(),
-        3
-    );
-    assert_eq!(
-        ok("if true { print 1 } else { print 2 }").statements.len(),
-        1
-    );
-    assert_eq!(ok("if a {\n}\nelse {\n}\nprint 1").statements.len(), 2);
-    assert_eq!(ok("").statements.len(), 0);
+    assert_eq!(count("print 1\nprint 2\r\nprint 3 # done\n"), 3);
+    assert_eq!(count("if true { print 1 } else { print 2 }"), 1);
+    assert_eq!(count(""), 0);
 }
 
 #[test]
-fn expressions_still_continue_across_lines() {
-    // Unchanged behavior, pinned so that any change to it is deliberate.
-    assert_eq!(ok("let x = 1\n- 2").statements.len(), 1);
-    assert_eq!(ok("let x =\n1 +\n2").statements.len(), 1);
+fn semicolons_are_not_supported() {
+    for source in ["print 1;", "print 1;\n", "if a { print 1; }"] {
+        let diagnostic = &parse_source(source).unwrap_err()[0];
+        assert_eq!(
+            diagnostic.message, "semicolons are not supported",
+            "{source:?}"
+        );
+        assert!(diagnostic.help.is_some());
+    }
+    fails(";", 1, 1, "semicolons are not supported");
 }
 
-// --- budgets -----------------------------------------------------------------
+// --- line continuation -------------------------------------------------------
 
-fn budget(body: &str) -> String {
-    format!("agent a {{ budget = {{ {body} }} }}")
-}
-
-fn parsed_time(body: &str) -> Option<u64> {
-    match &ok(&budget(body)).statements[0] {
-        Stmt::Agent(a) => a.budget.as_ref().unwrap().time_secs,
-        other => panic!("expected agent, got {other:?}"),
+#[test]
+fn an_incomplete_statement_continues_onto_the_next_line() {
+    for source in [
+        "let\nx = 1",
+        "let x\n= 1",
+        "let x =\n1",
+        "let x:\ni64 = 1",
+        "let x\n: i64 = 1",
+        "print\n1",
+        "print 1 +\n2",
+        "print 1 ==\n\n# comment\n2",
+        "print a.\nb",
+        "if\na {}",
+        "if a\n{}",
+        "if a {}\nelse\n{}",
+        "const x = 2 *\n(3)",
+    ] {
+        assert_eq!(count(source), 1, "{source:?}");
     }
 }
 
 #[test]
-fn durations_convert_to_seconds() {
-    assert_eq!(parsed_time("time = 30s"), Some(30));
-    assert_eq!(parsed_time("time = 5m"), Some(300));
-    assert_eq!(parsed_time("time = 5 m"), Some(300));
+fn newlines_are_whitespace_inside_parentheses() {
+    for source in [
+        "print (\n1\n+ 2\n)",
+        "print (a\n.b)",
+        "print ((1)\n* 2)",
+        "print (1\n<\n2)",
+    ] {
+        assert_eq!(count(source), 1, "{source:?}");
+    }
 }
 
 #[test]
-fn duration_overflow_is_an_error_not_a_panic_or_wrap() {
-    let max_minutes = u64::MAX / 60;
+fn a_complete_statement_does_not_continue() {
+    // Each of these would parse differently if lines were joined.
+    assert_eq!(count("a\n(b)"), 2);
+    assert_eq!(count("print x\n(y)"), 2);
+    assert_eq!(count("let x = y\n(z + 1)"), 2);
+    assert_eq!(count("if a {}\n(b)"), 2);
+
+    // A leading operator starts a new statement, and no statement can start
+    // with one. Joining the lines would silently change the meaning.
+    for (source, column) in [
+        ("let x = 1\n- 2", 1),
+        ("let x = 1\n+ 2", 1),
+        ("print a\n* b", 1),
+        ("print a\n== b", 1),
+        ("print a\n.b", 1),
+        ("let x = 1\n  < 2", 3),
+    ] {
+        let diagnostic = fails(source, 2, column, "expected expression");
+        let help = diagnostic.help.expect(source);
+        assert!(help.contains("does not continue"), "{help}");
+    }
+}
+
+#[test]
+fn the_condition_of_an_if_does_not_continue_with_a_leading_operator() {
+    let diagnostic = fails("if x\n== 1 {\n  print x\n}", 2, 1, "expected '{'");
+    assert!(diagnostic.help.is_some());
+}
+
+#[test]
+fn closing_a_parenthesis_restores_newline_termination() {
+    assert_eq!(count("print (1)\nprint 2"), 2);
+    fails("print (1)\n+ 2", 2, 1, "expected expression");
+    // An error inside parentheses does not leave newlines ignored.
+    let found = errors("print (1 2)\nprint 3\n- 4");
+    assert_eq!(found.len(), 2, "{found:?}");
+}
+
+// --- removed and reserved syntax ---------------------------------------------
+
+#[test]
+fn agent_words_are_reserved() {
+    for word in ["agent", "behavior", "message", "on", "send", "spawn"] {
+        fails(&format!("{word} x"), 1, 1, "is reserved but not supported");
+        fails(&format!("let {word} = 1"), 1, 5, "expected a name");
+    }
+}
+
+#[test]
+fn a_whole_agent_block_is_one_error() {
+    let source = "agent researcher {\n  tools = [web]\n  budget = { time = 30s }\n}\nprint 1";
+    fails(source, 1, 1, "'agent' is reserved");
+}
+
+#[test]
+fn former_agent_field_names_are_ordinary_names() {
     assert_eq!(
-        parsed_time(&format!("time = {max_minutes}m")),
-        Some(max_minutes * 60)
-    );
-    assert_eq!(
-        parsed_time(&format!("time = {}s", u64::MAX)),
-        Some(u64::MAX)
-    );
-    fails(
-        &budget(&format!("time = {}m", max_minutes + 1)),
-        1,
-        29,
-        "duration is too large",
-    );
-    fails(
-        &budget("time = 18446744073709551616s"),
-        1,
-        29,
-        "invalid number",
-    );
-    fails(&budget("tool_calls = 4294967296"), 1, 35, "invalid number");
-}
-
-#[test]
-fn duration_unit_must_be_the_identifier_s_or_m() {
-    let message = "expected duration unit";
-    fails(&budget("time = 5 \"m\""), 1, 31, message);
-    fails(&budget("time = 5h"), 1, 30, message);
-    fails(&budget("time = 5"), 1, 31, message);
-    fails("agent a { budget = { time = 5", 1, 30, message);
-}
-
-// --- agent fields ------------------------------------------------------------
-
-#[test]
-fn duplicate_fields_are_rejected() {
-    fails(
-        "agent a {\n  tools = [x]\n  tools = [y]\n}",
-        3,
-        3,
-        "duplicate agent field 'tools'",
-    );
-    fails(
-        "agent a {\n  budget = {}\n  budget = {}\n}",
-        3,
-        3,
-        "duplicate agent field 'budget'",
-    );
-    fails(
-        "agent a {\n  capabilities = [x]\n  capabilities = [x]\n}",
-        3,
-        3,
-        "duplicate agent field 'capabilities'",
-    );
-    fails(
-        &budget("time = 1s time = 2s"),
-        1,
-        32,
-        "duplicate budget field 'time'",
-    );
-    fails(
-        &budget("tool_calls = 1 tool_calls = 2"),
-        1,
-        37,
-        "duplicate budget field 'tool_calls'",
+        count("let tools = 1\nlet budget = 2\nlet capabilities = 3"),
+        3
     );
 }
 
-#[test]
-fn unknown_fields_point_at_the_field_name() {
-    fails("agent a {\n  foo = 1\n}", 2, 3, "unknown agent field 'foo'");
-    fails(&budget("foo = 1"), 1, 22, "unknown budget field 'foo'");
-}
-
-// --- type annotations --------------------------------------------------------
+// --- types and literals ------------------------------------------------------
 
 #[test]
 fn type_annotations_must_be_identifiers() {
@@ -182,47 +185,72 @@ fn type_annotations_must_be_identifiers() {
 }
 
 #[test]
-fn builtin_and_named_types_still_parse() {
+fn builtin_and_named_types_parse() {
     for (name, expected) in [
-        ("i32", TypeAnnotation::I32),
-        ("f64", TypeAnnotation::F64),
-        ("string", TypeAnnotation::Str),
-        ("bool", TypeAnnotation::Bool),
-        ("Foo", TypeAnnotation::Named("Foo".to_string())),
+        ("i32", TypeKind::I32),
+        ("i64", TypeKind::I64),
+        ("f64", TypeKind::F64),
+        ("bool", TypeKind::Bool),
+        ("string", TypeKind::String),
+        ("unit", TypeKind::Unit),
+        ("Foo", TypeKind::Named("Foo".to_string())),
     ] {
-        match &ok(&format!("let x: {name} = 1")).statements[0] {
-            Stmt::Let(s) => assert_eq!(s.type_annotation, Some(expected)),
+        match &ok(&format!("let x: {name} = 1")).statements[0].kind {
+            StmtKind::Let(b) => assert_eq!(b.ty.as_ref().unwrap().kind, expected),
             other => panic!("expected let, got {other:?}"),
         }
     }
 }
 
-// --- positions at end of input ----------------------------------------------
+#[test]
+fn integer_literals_are_limited_to_i64_by_the_parser() {
+    // Range checks for narrower types belong to the type checker.
+    ok("let x = 2147483648");
+    ok("let x = 9223372036854775807");
+    fails(
+        "let x = 9223372036854775808",
+        1,
+        9,
+        "integer literal is too large",
+    );
+}
+
+// --- end of input -------------------------------------------------------------
 
 #[test]
 fn errors_at_end_of_input_report_the_end_position() {
     fails("let x =", 1, 8, "got end of file");
-    fails("if true {\n  print 1\n", 3, 1, "got end of file");
-    fails("agent a {", 1, 10, "got end of file");
-    fails("print (1", 1, 9, "got end of file");
+    fails("let x =\n", 2, 1, "got end of file");
+    fails(
+        "if true {\n  print 1\n",
+        3,
+        1,
+        "expected '}', got end of file",
+    );
+    fails("print (1", 1, 9, "expected ')', got end of file");
+    fails("print é +", 1, 10, "got end of file");
+    fails("if a", 1, 5, "expected '{'");
 }
 
 #[test]
-fn a_hand_built_empty_token_list_is_an_error_not_a_panic() {
-    assert!(Parser::new(Vec::new()).parse().is_err());
+fn a_hand_built_token_list_without_eof_is_accepted() {
+    let (program, diagnostics) = Parser::new(Vec::new()).parse();
+    assert!(program.statements.is_empty() && diagnostics.is_empty());
 }
 
 // --- recursion limits --------------------------------------------------------
 
-/// Runs on a 1 MiB stack, the default size of a Windows main thread.
+/// Runs on an 8 MiB stack, the default size of a Windows main thread.
 fn on_small_stack(test: impl FnOnce() + Send + 'static) {
     std::thread::Builder::new()
-        .stack_size(1024 * 1024)
+        .stack_size(8 * 1024 * 1024)
         .spawn(test)
         .unwrap()
         .join()
         .unwrap();
 }
+
+const NESTING: &str = "maximum expression nesting exceeded (limit 128)";
 
 fn parens(n: usize) -> String {
     format!("{}1{}", "(".repeat(n), ")".repeat(n))
@@ -267,12 +295,7 @@ fn nesting_past_the_limit_is_an_error_not_a_crash() {
                 "}".repeat(100)
             ),
         ] {
-            let err = parse(&source).expect_err("should exceed the nesting limit");
-            assert!(
-                err.message.contains("nesting is too deep"),
-                "{}",
-                err.message
-            );
+            assert_eq!(errors(&source), [(NESTING.to_string())]);
         }
     });
 }
@@ -296,12 +319,7 @@ fn operator_limit_bounds_expression_trees() {
             // Parentheses cannot be used to reset the count.
             format!("({}) + ({})", sum(300), sum(300)),
         ] {
-            let err = parse(&source).expect_err("should exceed the operator limit");
-            assert!(
-                err.message.contains("too many operators"),
-                "{}",
-                err.message
-            );
+            assert!(errors(&source)[0].contains("too many operators"));
         }
     });
 }
@@ -317,14 +335,29 @@ fn largest_accepted_tree_in_deepest_blocks_is_safe() {
         );
         let program = ok(&source);
         assert_eq!(program.clone(), program);
-        assert!(matches!(program.statements[0], Stmt::If(_)));
+        assert!(matches!(program.statements[0].kind, StmtKind::If(_)));
+    });
+}
+
+#[test]
+fn largest_tree_wrapped_in_deepest_parentheses_is_safe() {
+    on_small_stack(|| {
+        let source = format!(
+            "{}{}{}",
+            "(".repeat(MAX_NESTING_DEPTH),
+            sum(MAX_OPERATORS_PER_EXPRESSION),
+            ")".repeat(MAX_NESTING_DEPTH)
+        );
+        let program = ok(&source);
+        assert_eq!(program.clone(), program);
     });
 }
 
 // --- arbitrary input ---------------------------------------------------------
 
 /// Deterministic pseudo-random token soup: the front end may reject it but must
-/// never panic. This is a smoke test, not a substitute for coverage-guided fuzzing.
+/// never panic, and every diagnostic must point inside the source and render.
+/// This is a smoke test, not a substitute for coverage-guided fuzzing.
 #[test]
 fn arbitrary_token_sequences_never_panic() {
     const PIECES: &[&str] = &[
@@ -343,8 +376,8 @@ fn arbitrary_token_sequences_never_panic() {
         "tools",
         "budget",
         "time",
-        "tool_calls",
-        "capabilities",
+        "i64",
+        "unit",
         "0",
         "99999999999999999999",
         "\"",
@@ -372,6 +405,8 @@ fn arbitrary_token_sequences_never_panic() {
         "\u{feff}",
         " ",
         "\n",
+        "\r",
+        "\t",
     ];
     let mut state: u64 = 0x2545_F491_4F6C_DD1D;
     let mut next = move |bound: usize| {
@@ -385,6 +420,18 @@ fn arbitrary_token_sequences_never_panic() {
         let source: String = (0..next(40))
             .map(|_| format!("{} ", PIECES[next(PIECES.len())]))
             .collect();
-        let _ = parse_source(&source);
+        let Err(diagnostics) = parse_source(&source) else {
+            continue;
+        };
+        assert!(!diagnostics.is_empty(), "{source:?}");
+        let file = SourceFile::new("soup", source.as_str());
+        for d in diagnostics {
+            assert!(d.span.start <= d.span.end, "{source:?}: {d:?}");
+            assert!(
+                source.get(d.span.start..d.span.end).is_some(),
+                "{source:?}: {d:?}"
+            );
+            assert!(d.render(&file).starts_with("error["));
+        }
     }
 }

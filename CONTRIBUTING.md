@@ -27,7 +27,10 @@ cargo test --workspace --locked
   `CHANGELOG.md` in the same change.
 - The lexer and parser must return errors, never panic, whatever the input. Any
   new recursion needs a depth bound.
-- Errors carry the source position of the offending token.
+- Report source errors as a `Diagnostic` with the span of the offending text,
+  not as a string.
+- Every syntax tree node has a span. A new node type needs a case in
+  `crates/rivet-parser/tests/spans.rs`.
 
 ## Where tests go
 

@@ -34,10 +34,17 @@ cargo run -p rivet-cli -- check path/to/file.rivet
 
 Exit codes: `0` success, `1` the command failed, `2` invalid command line.
 
-`check` stops at the first error and reports it as `path:line:column`:
+`check` reports as many errors as it can find (up to 100), each with its location
+and source line:
 
 ```text
-example.rivet:1:4: error: expected end of statement, got '('
+error[syntax]: expected end of statement, got '('
+ --> example.rivet:1:4
+  |
+1 | foo(1)
+  |    ^
+
+error: 1 error found
 ```
 
 ## Example
@@ -61,10 +68,11 @@ if limit > 5 {
 
 | Path | Contents |
 |---|---|
-| `crates/rivet-lexer` | Source text to tokens |
+| `crates/rivet-lexer` | Source positions, diagnostics, and source text to tokens |
 | `crates/rivet-parser` | Tokens to syntax tree |
 | `crates/rivet-cli` | The `rivet` binary |
-| `docs/STATUS.md` | Implementation status and current grammar |
+| `docs/STATUS.md` | Implementation status, grammar and newline rules |
+| `docs/design/` | Decisions and plans that are not implemented |
 
 ## Contributing
 

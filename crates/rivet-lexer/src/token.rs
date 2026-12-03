@@ -1,3 +1,5 @@
+use crate::source::Span;
+
 /// Token types produced by the Rivet lexer.
 ///
 /// Each variant represents a category of token.
@@ -51,17 +53,9 @@ pub enum TokenKind {
     Hash, // for comments, though comments are skipped
 
     // Special
+    /// Input the lexer could not understand. It has already been reported.
+    Error,
     Eof,
-}
-
-/// A span represents a range of characters in the source code.
-/// Used for error reporting — "error at line 3, column 12".
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Span {
-    pub start: usize,  // byte offset of first character
-    pub end: usize,    // byte offset one past last character
-    pub line: usize,   // line number (1-indexed)
-    pub column: usize, // column number (1-indexed)
 }
 
 /// A token is a categorized piece of source code.
@@ -86,17 +80,8 @@ impl Token {
         }
     }
 
-    pub fn eof(line: usize, column: usize) -> Self {
-        Token {
-            kind: TokenKind::Eof,
-            value: String::new(),
-            span: Span {
-                start: 0,
-                end: 0,
-                line,
-                column,
-            },
-            newline_before: false,
-        }
+    /// The end-of-input token for a source of `len` bytes.
+    pub fn eof(len: usize) -> Self {
+        Token::new(TokenKind::Eof, String::new(), Span::new(len, len))
     }
 }

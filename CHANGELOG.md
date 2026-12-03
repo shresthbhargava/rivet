@@ -8,30 +8,51 @@ Rivet has made no release. Versions below 1.0 carry no compatibility promise.
 
 - `rivet check <file>` reads, tokenizes and parses a file, and exits non-zero on
   any error.
-- End-to-end, parser and source-position regression tests.
-- README, contributing guide, language status document and CI workflow.
+- Source spans on every syntax tree node.
+- Structured diagnostics with category, location, source line and optional help,
+  shared by the lexer and parser.
+- Error recovery: up to 100 errors are reported per file.
+- `i64` and `unit` type names.
+- End-to-end, parser and source-position tests.
+- README, contributing guide, language status and design documents, CI workflow.
 
 ### Changed (may reject input that used to be accepted)
 
 - A statement must be followed by a newline, `}` or end of file. Previously
   `foo(1)` silently parsed as two statements.
+- A complete expression no longer continues onto a line that starts with an
+  operator or `.`, except inside parentheses.
 - A type annotation must be an identifier.
-- A duration unit must be the identifier `s` or `m`; the string `"m"` is no
-  longer accepted.
-- A repeated `agent` or `budget` field is an error.
 - Nesting is limited to 128 levels and expressions to 512 binary operators.
+- Integer literals may be as large as `i64::MAX` (was `i32::MAX`).
 - The binary is named `rivet` (was `rivet-cli`).
 - `rivet run` fails with "not implemented" instead of reporting success.
-- Token spans are byte offsets, as documented (they were character indexes).
-- `Token` has a new field, `newline_before`.
+
+### Added (unary)
+
+- Unary minus, `-x`. It binds tighter than `*` and `/`.
+- `error[limit]`, a new diagnostic category for input beyond a fixed limit.
+- `rivet` runs the front end on an 8 MiB thread, because debug builds need more
+  stack than the 1 MiB main-thread default for deep nesting.
+
+### Removed
+
+- `agent`, `spawn`, agent fields and budget syntax. The words stay reserved. See
+  `docs/design/agents.md`.
+
+### Changed (Rust API)
+
+- `Span` is a byte range only; use `SourceFile` for lines and columns.
+- `Lexer::tokenize` and `Parser::parse` return their output together with all
+  diagnostics. `LexError` and `ParseError` are replaced by `Diagnostic`.
+- Syntax tree types are restructured into `kind` and `span`.
 
 ### Fixed
 
 - `rivet check` reported success without reading the file.
-- Huge durations panicked in debug builds and wrapped in release builds.
-- Deeply nested input overflowed the stack.
+- Huge or deeply nested input could overflow the stack.
 - Errors at the end of input reported line 1, column 1.
-- Unknown-field errors pointed at the value instead of the field name.
+- Token positions were character indexes although documented as byte offsets.
 - A backslash before a newline in a string reported column 0.
 - A leading UTF-8 byte-order mark was a lex error.
 - `rivet version` printed 1.0.0 instead of the package version.

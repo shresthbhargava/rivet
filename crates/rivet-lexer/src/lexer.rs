@@ -1,12 +1,6 @@
-use crate::token::{Span, Token, TokenKind};
-
-/// Errors produced during lexical analysis.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LexError {
-    pub message: String,
-    pub line: usize,
-    pub column: usize,
-}
+use crate::diagnostic::{Category, Diagnostic, MAX_DIAGNOSTICS};
+use crate::source::Span;
+use crate::token::{Token, TokenKind};
 
 /// The lexer scans source code and produces a stream of tokens.
 ///
@@ -27,11 +21,8 @@ pub struct Lexer {
     /// Byte offset of `position` in the original source. Spans use this.
     offset: usize,
 
-    /// Current line number (1-indexed, for error messages).
-    line: usize,
-
-    /// Current column number (1-indexed, counted in characters).
-    column: usize,
+    /// Errors found so far. Lexing continues after each one.
+    diagnostics: Vec<Diagnostic>,
 }
 
 impl Lexer {
@@ -40,18 +31,15 @@ impl Lexer {
             chars: source.chars().collect(),
             position: 0,
             offset: 0,
-            line: 1,
-            column: 1,
+            diagnostics: Vec::new(),
         }
     }
 
     /// Skips a UTF-8 byte-order mark at the very start of the file. It counts
-    /// toward byte offsets, so spans still index into the source, but not
-    /// toward columns.
+    /// toward byte offsets, so spans still index into the source.
     fn skip_byte_order_mark(&mut self) {
         if self.position == 0 && self.peek() == Some(&'\u{feff}') {
-            self.position += 1;
-            self.offset += '\u{feff}'.len_utf8();
+            self.advance();
         }
     }
 
@@ -67,34 +55,39 @@ impl Lexer {
     }
 
     /// Takes the current character and advances position by 1.
-    /// Updates line and column tracking.
     fn advance(&mut self) -> Option<char> {
         let ch = self.chars.get(self.position).copied();
         if let Some(c) = ch {
             self.position += 1;
             self.offset += c.len_utf8();
-            if c == '\n' {
-                self.line += 1;
-                self.column = 1;
-            } else {
-                self.column += 1;
-            }
         }
         ch
     }
 
-    /// Creates a span for a token that starts at the current position.
-    fn start_span(&self) -> Span {
-        Span {
-            start: self.offset,
-            end: self.offset,
-            line: self.line,
-            column: self.column,
+    /// The span from `start` up to the current position.
+    fn span_from(&self, start: usize) -> Span {
+        Span::new(start, self.offset)
+    }
+
+    fn report(&mut self, span: Span, message: impl Into<String>) {
+        if self.diagnostics.len() < MAX_DIAGNOSTICS {
+            self.diagnostics
+                .push(Diagnostic::new(Category::Lexical, span, message));
         }
     }
 
-    /// Main entry point: scan all source and produce a token list.
-    pub fn tokenize(&mut self) -> Result<Vec<Token>, LexError> {
+    /// Reports `message` and returns an `Error` token covering `start..here`.
+    fn error_token(&mut self, start: usize, message: impl Into<String>) -> Token {
+        let span = self.span_from(start);
+        self.report(span, message);
+        Token::new(TokenKind::Error, String::new(), span)
+    }
+
+    /// Main entry point: scan all source into tokens, ending with `Eof`.
+    ///
+    /// Invalid input never stops the scan. It produces a diagnostic and, where
+    /// no sensible token exists, an `Error` token.
+    pub fn tokenize(&mut self) -> (Vec<Token>, Vec<Diagnostic>) {
         let mut tokens = Vec::new();
         self.skip_byte_order_mark();
 
@@ -102,15 +95,13 @@ impl Lexer {
             // Skip whitespace and comments before each token
             let newline_before = self.skip_whitespace_and_comments();
 
-            let start_span = self.start_span();
+            let start = self.offset;
 
             let ch = match self.peek() {
                 Some(&c) => c,
                 None => {
                     // End of source — emit EOF
-                    let mut eof = Token::eof(self.line, self.column);
-                    eof.span.start = self.offset;
-                    eof.span.end = self.offset;
+                    let mut eof = Token::eof(self.offset);
                     eof.newline_before = newline_before;
                     tokens.push(eof);
                     break;
@@ -119,31 +110,31 @@ impl Lexer {
 
             let mut token = match ch {
                 // Single-character delimiters
-                '(' => self.single_char_token(TokenKind::LeftParen, &start_span),
-                ')' => self.single_char_token(TokenKind::RightParen, &start_span),
-                '{' => self.single_char_token(TokenKind::LeftBrace, &start_span),
-                '}' => self.single_char_token(TokenKind::RightBrace, &start_span),
-                '[' => self.single_char_token(TokenKind::LeftBracket, &start_span),
-                ']' => self.single_char_token(TokenKind::RightBracket, &start_span),
-                ',' => self.single_char_token(TokenKind::Comma, &start_span),
-                ':' => self.single_char_token(TokenKind::Colon, &start_span),
-                ';' => self.single_char_token(TokenKind::Semicolon, &start_span),
-                '.' => self.single_char_token(TokenKind::Dot, &start_span),
+                '(' => self.single_char_token(TokenKind::LeftParen),
+                ')' => self.single_char_token(TokenKind::RightParen),
+                '{' => self.single_char_token(TokenKind::LeftBrace),
+                '}' => self.single_char_token(TokenKind::RightBrace),
+                '[' => self.single_char_token(TokenKind::LeftBracket),
+                ']' => self.single_char_token(TokenKind::RightBracket),
+                ',' => self.single_char_token(TokenKind::Comma),
+                ':' => self.single_char_token(TokenKind::Colon),
+                ';' => self.single_char_token(TokenKind::Semicolon),
+                '.' => self.single_char_token(TokenKind::Dot),
 
                 // Operators
-                '+' => self.single_char_token(TokenKind::Plus, &start_span),
-                '-' => self.single_char_token(TokenKind::Minus, &start_span),
-                '*' => self.single_char_token(TokenKind::Star, &start_span),
-                '/' => self.single_char_token(TokenKind::Slash, &start_span),
+                '+' => self.single_char_token(TokenKind::Plus),
+                '-' => self.single_char_token(TokenKind::Minus),
+                '*' => self.single_char_token(TokenKind::Star),
+                '/' => self.single_char_token(TokenKind::Slash),
 
                 // = or ==
                 '=' => {
                     self.advance();
                     if self.peek() == Some(&'=') {
                         self.advance();
-                        self.make_token(TokenKind::EqualsEquals, "==", &start_span)
+                        self.make_token(TokenKind::EqualsEquals, "==", start)
                     } else {
-                        self.make_token(TokenKind::Equals, "=", &start_span)
+                        self.make_token(TokenKind::Equals, "=", start)
                     }
                 }
 
@@ -152,13 +143,9 @@ impl Lexer {
                     self.advance();
                     if self.peek() == Some(&'=') {
                         self.advance();
-                        self.make_token(TokenKind::BangEquals, "!=", &start_span)
+                        self.make_token(TokenKind::BangEquals, "!=", start)
                     } else {
-                        return Err(LexError {
-                            message: String::from("unexpected character '!'"),
-                            line: start_span.line,
-                            column: start_span.column,
-                        });
+                        self.error_token(start, "unexpected character '!'")
                     }
                 }
 
@@ -167,9 +154,9 @@ impl Lexer {
                     self.advance();
                     if self.peek() == Some(&'=') {
                         self.advance();
-                        self.make_token(TokenKind::LessEquals, "<=", &start_span)
+                        self.make_token(TokenKind::LessEquals, "<=", start)
                     } else {
-                        self.make_token(TokenKind::Less, "<", &start_span)
+                        self.make_token(TokenKind::Less, "<", start)
                     }
                 }
 
@@ -178,27 +165,25 @@ impl Lexer {
                     self.advance();
                     if self.peek() == Some(&'=') {
                         self.advance();
-                        self.make_token(TokenKind::GreaterEquals, ">=", &start_span)
+                        self.make_token(TokenKind::GreaterEquals, ">=", start)
                     } else {
-                        self.make_token(TokenKind::Greater, ">", &start_span)
+                        self.make_token(TokenKind::Greater, ">", start)
                     }
                 }
 
                 // String literal
-                '"' => self.read_string(&start_span)?,
+                '"' => self.read_string(start),
 
                 // Numbers
-                '0'..='9' => self.read_number(&start_span),
+                '0'..='9' => self.read_number(start),
 
                 // Identifiers and keywords
-                c if c.is_alphabetic() || c == '_' => self.read_identifier_or_keyword(&start_span),
+                c if c.is_alphabetic() || c == '_' => self.read_identifier_or_keyword(start),
 
                 _ => {
-                    return Err(LexError {
-                        message: format!("unexpected character '{}'", ch),
-                        line: start_span.line,
-                        column: start_span.column,
-                    });
+                    self.advance();
+                    let message = format!("unexpected character '{}'", ch.escape_debug());
+                    self.error_token(start, message)
                 }
             };
 
@@ -206,11 +191,11 @@ impl Lexer {
             tokens.push(token);
         }
 
-        Ok(tokens)
+        (tokens, std::mem::take(&mut self.diagnostics))
     }
 
     /// Reads a string literal: "hello world"
-    fn read_string(&mut self, start_span: &Span) -> Result<Token, LexError> {
+    fn read_string(&mut self, start: usize) -> Token {
         self.advance(); // consume opening "
 
         let mut value = String::new();
@@ -218,11 +203,10 @@ impl Lexer {
         loop {
             match self.peek() {
                 None => {
-                    return Err(LexError {
-                        message: String::from("unterminated string literal"),
-                        line: start_span.line,
-                        column: start_span.column,
-                    });
+                    let mut token = self.error_token(start, "unterminated string literal");
+                    // Lets the parser recognize that the rest of the file is gone.
+                    token.value = String::from("\"");
+                    return token;
                 }
                 Some(&'"') => {
                     self.advance(); // consume closing "
@@ -230,32 +214,20 @@ impl Lexer {
                 }
                 Some(&'\\') => {
                     // Escape sequence — for v0.1 we only handle \n, \t, \\
+                    let escape_start = self.offset;
                     self.advance(); // consume backslash
-                                    // Position of the escaped character, taken before consuming
-                                    // it: a newline there would reset the column.
-                    let (line, column) = (self.line, self.column);
                     match self.advance() {
                         Some('n') => value.push('\n'),
                         Some('t') => value.push('\t'),
                         Some('\\') => value.push('\\'),
                         Some('"') => value.push('"'),
-                        Some(c) => {
-                            return Err(LexError {
-                                message: format!(
-                                    "unknown escape sequence '\\{}'",
-                                    c.escape_debug()
-                                ),
-                                line,
-                                column,
-                            });
-                        }
-                        None => {
-                            return Err(LexError {
-                                message: String::from("unterminated escape sequence"),
-                                line: self.line,
-                                column: self.column,
-                            });
-                        }
+                        // Report, then keep reading the same string.
+                        Some(c) => self.report(
+                            self.span_from(escape_start),
+                            format!("unknown escape sequence '\\{}'", c.escape_debug()),
+                        ),
+                        // The next iteration reports the unterminated string.
+                        None => {}
                     }
                 }
                 Some(&c) => {
@@ -265,14 +237,11 @@ impl Lexer {
             }
         }
 
-        let mut end_span = start_span.clone();
-        end_span.end = self.offset;
-
-        Ok(Token::new(TokenKind::String, value, end_span))
+        Token::new(TokenKind::String, value, self.span_from(start))
     }
 
     /// Reads a number: 42, 100, etc.
-    fn read_number(&mut self, start_span: &Span) -> Token {
+    fn read_number(&mut self, start: usize) -> Token {
         let mut value = String::new();
 
         while let Some(&c) = self.peek() {
@@ -284,16 +253,13 @@ impl Lexer {
             }
         }
 
-        let mut end_span = start_span.clone();
-        end_span.end = self.offset;
-
-        Token::new(TokenKind::Integer, value, end_span)
+        Token::new(TokenKind::Integer, value, self.span_from(start))
     }
 
     /// Reads an identifier (like "researcher") or a keyword (like "agent").
     /// CONCEPT: We read the word first, THEN check if it's a keyword.
     /// This is simpler than checking character-by-character.
-    fn read_identifier_or_keyword(&mut self, start_span: &Span) -> Token {
+    fn read_identifier_or_keyword(&mut self, start: usize) -> Token {
         let mut value = String::new();
 
         while let Some(&c) = self.peek() {
@@ -323,16 +289,13 @@ impl Lexer {
             _ => TokenKind::Identifier,
         };
 
-        let mut end_span = start_span.clone();
-        end_span.end = self.offset;
-
-        Token::new(kind, value, end_span)
+        Token::new(kind, value, self.span_from(start))
     }
 
     /// Skips whitespace (# comments and spaces/tabs/newlines).
     /// Returns true if a newline was skipped.
     fn skip_whitespace_and_comments(&mut self) -> bool {
-        let start_line = self.line;
+        let mut newline = false;
         loop {
             match self.peek() {
                 Some(&'#') => {
@@ -348,29 +311,28 @@ impl Lexer {
                     // will see it and handle line counting correctly
                 }
                 Some(&c) if c.is_whitespace() => {
+                    newline |= c == '\n';
                     self.advance();
                 }
                 _ => break,
             }
         }
-        self.line != start_line
+        newline
     }
 
     /// Helper: make a single-character token.
-    fn single_char_token(&mut self, kind: TokenKind, start_span: &Span) -> Token {
-        let ch = self.advance().unwrap();
-        let mut span = start_span.clone();
-        span.end = self.offset;
-        Token::new(kind, ch.to_string(), span)
+    fn single_char_token(&mut self, kind: TokenKind) -> Token {
+        let start = self.offset;
+        let value = self.advance().map(String::from).unwrap_or_default();
+        Token::new(kind, value, self.span_from(start))
     }
 
     /// Helper: make a token with a known value.
-    fn make_token(&self, kind: TokenKind, value: &str, start_span: &Span) -> Token {
-        let mut span = start_span.clone();
-        span.end = self.offset;
-        Token::new(kind, value.to_string(), span)
+    fn make_token(&self, kind: TokenKind, value: &str, start: usize) -> Token {
+        Token::new(kind, value.to_string(), self.span_from(start))
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -379,7 +341,8 @@ mod tests {
     fn test_tokenize_let_print_program() {
         let input = "let x = 10\nprint x";
         let mut lexer = Lexer::new(input);
-        let tokens = lexer.tokenize().unwrap();
+        let (tokens, diagnostics) = lexer.tokenize();
+        assert!(diagnostics.is_empty());
 
         let expected = vec![
             (TokenKind::Let, "let"),
@@ -403,7 +366,8 @@ mod tests {
     fn test_comments_are_skipped() {
         let input = "let x = 10 # this is a comment\nprint x";
         let mut lexer = Lexer::new(input);
-        let tokens = lexer.tokenize().expect("Tokenization failed");
+        let (tokens, diagnostics) = lexer.tokenize();
+        assert!(diagnostics.is_empty());
 
         // Comments should be completely ignored, producing the same token sequence
         assert_eq!(tokens.len(), 7);
@@ -423,7 +387,8 @@ mod tests {
     fn test_agent_declaration() {
         let input = "agent researcher {";
         let mut lexer = Lexer::new(input);
-        let tokens = lexer.tokenize().expect("Tokenization failed");
+        let (tokens, diagnostics) = lexer.tokenize();
+        assert!(diagnostics.is_empty());
 
         assert_eq!(tokens.len(), 4);
         assert_eq!(tokens[0].kind, TokenKind::Agent);
@@ -439,10 +404,9 @@ mod tests {
     fn test_error_on_unexpected_character() {
         let input = "let @ = 10";
         let mut lexer = Lexer::new(input);
-        let result = lexer.tokenize();
+        let (_, diagnostics) = lexer.tokenize();
 
-        assert!(result.is_err());
-        let err = result.unwrap_err();
-        assert!(err.message.contains('@'));
+        assert_eq!(diagnostics.len(), 1);
+        assert!(diagnostics[0].message.contains('@'));
     }
 }
