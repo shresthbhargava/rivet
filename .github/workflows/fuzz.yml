@@ -15,7 +15,7 @@ jobs:
     # regressions quickly; longer runs can be scheduled separately.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - name: Install nightly Rust and cargo-fuzz
         run: |
