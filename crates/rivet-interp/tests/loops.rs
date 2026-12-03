@@ -13,7 +13,7 @@ fn prints(source: &str, expected: &str) {
     let program = compile(source).unwrap_or_else(|e| panic!("{source:?}: {e:?}"));
     let mut out = Vec::new();
     // Bounded, so that a wrong jump fails the test instead of hanging it.
-    let result = rivet_interp::run_bounded(&program, &mut out, 50_000_000);
+    let result = rivet_interp::run_with_budget(&program, &mut out, 50_000_000);
     assert_eq!(result, Ok(()), "{source:?}");
     assert_eq!(String::from_utf8(out).unwrap(), expected, "{source:?}");
 }
@@ -182,8 +182,8 @@ fn long_loops_do_not_grow_the_stack() {
 }
 
 #[test]
-fn an_endless_loop_stops_at_the_step_bound() {
+fn an_endless_loop_stops_at_the_budget() {
     let program = compile("while true {}").unwrap();
-    let error = rivet_interp::run_bounded(&program, &mut Vec::new(), 10_000).unwrap_err();
-    assert_eq!(error.message, "step limit exceeded");
+    let error = rivet_interp::run_with_budget(&program, &mut Vec::new(), 10_000).unwrap_err();
+    assert_eq!(error.message, "step budget exhausted (limit 10000)");
 }

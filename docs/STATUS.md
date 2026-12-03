@@ -17,7 +17,8 @@ behavior it covers.
 | Interpreter | Implemented; compiles to instructions for a stack machine |
 | Assignment (`let mut`), `while`, `break`, `continue` | Implemented |
 | `for`, compound assignment (`+=`) | Not implemented |
-| Agents, budgets, capabilities | Not in the grammar; see [design/agents.md](design/agents.md) |
+| Step budget | `rivet run --max-steps`; see [semantics.md](semantics.md#step-budget) |
+| Agents, in-language budgets, capabilities | Not in the grammar; see [design/agents.md](design/agents.md) |
 | `belief<T>`, provenance | Not implemented, no syntax |
 | AI integration | Not implemented |
 

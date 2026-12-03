@@ -321,8 +321,8 @@ fn total_stack_size_is_limited() {
 }
 
 #[test]
-fn a_step_bound_stops_long_programs() {
+fn a_budget_stops_exponential_recursion() {
     let program = compile("fn f(n: i32) { if n > 0 { f(n - 1)\n f(n - 1) } }\nf(60)").unwrap();
-    let error = rivet_interp::run_bounded(&program, &mut Vec::new(), 10_000).unwrap_err();
-    assert_eq!(error.message, "step limit exceeded");
+    let error = rivet_interp::run_with_budget(&program, &mut Vec::new(), 10_000).unwrap_err();
+    assert_eq!(error.message, "step budget exhausted (limit 10000)");
 }

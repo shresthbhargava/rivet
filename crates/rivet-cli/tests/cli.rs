@@ -197,3 +197,25 @@ fn the_loop_example_runs() {
     assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
     assert_eq!(stdout(&out), "2\n3\n5\n7\n11\n13\n17\n19\n23\n29\n");
 }
+
+#[test]
+fn run_stops_when_the_step_budget_is_used_up() {
+    let path = source_file("forever.rivet", b"print 1\nwhile true {}\n");
+    let path = path.to_str().expect("temp path is not UTF-8");
+    let out = rivet(&["run", "--max-steps", "1000", path]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(stdout(&out), "1\n");
+    assert!(
+        stderr(&out).contains("error[runtime]: step budget exhausted (limit 1000)"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+#[test]
+fn run_rejects_a_bad_step_budget() {
+    for value in ["-1", "many", "99999999999999999999"] {
+        let out = rivet(&["run", &format!("--max-steps={value}"), "x.rivet"]);
+        assert_eq!(out.status.code(), Some(2), "{value}");
+    }
+}

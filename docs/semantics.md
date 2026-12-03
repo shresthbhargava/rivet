@@ -144,5 +144,22 @@ Member access (`a.b`) is an error, because no value has fields.
 - At most 10000 calls may be active at once, and their variables and pending
   operands may total at most 1048576 values. Going over stops the program with
   `error[runtime]`. Both limits are the same in every build.
-- Loops and recursion can run forever. There is no time budget yet; stop such a
-  program with Ctrl+C.
+- Loops and recursion can run forever, unless the run has a step budget.
+
+## Step budget
+
+Whoever runs a program may limit it: `rivet run --max-steps 1000 file.rivet`.
+There is no limit by default.
+
+- Each function call costs one step.
+- Each pass through a loop body costs one step. The last condition check, which
+  ends the loop, costs nothing.
+- Everything else is free. Between two steps a program can only run straight
+  through code, so a budget always bounds how long it runs.
+- A step is charged just before the call or the pass. If none is left, the
+  program stops with `error[runtime]: step budget exhausted`. Earlier output
+  remains.
+
+The count depends only on the program, not on the build or on how Rivet runs it.
+A budget bounds work, not time: one step can contain a lot of code or print a
+long string.

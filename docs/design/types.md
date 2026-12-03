@@ -40,5 +40,5 @@ programs.
 - `const` and `let` are now identical: give `const` a meaning, such as a value
   known before running, or remove it.
 - How to write the smallest `i64`.
-- A time or step budget for running programs, and who sets it.
+- Whether programs can set budgets of their own, inside the one the runner sets.
 - Whether a runtime error should show the chain of calls that led to it.

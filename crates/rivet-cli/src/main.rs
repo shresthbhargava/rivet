@@ -19,7 +19,12 @@ struct Cli {
 #[derive(Debug, Subcommand)]
 enum Commands {
     /// Check a program, then execute it
-    Run { file: String },
+    Run {
+        file: String,
+        /// Stop after this many function calls and loop passes
+        #[arg(long, value_name = "N")]
+        max_steps: Option<u64>,
+    },
 
     /// Check a source file for syntax, name and type errors
     Check { file: String },
@@ -32,7 +37,7 @@ impl Commands {
     #[allow(dead_code)]
     fn file_path(&self) -> &str {
         match self {
-            Commands::Run { file } => file,
+            Commands::Run { file, .. } => file,
             Commands::Check { file } => file,
             Commands::Version => "",
         }
@@ -55,7 +60,7 @@ fn main() -> ExitCode {
 
 fn run() -> ExitCode {
     let outcome = match Cli::parse().command {
-        Commands::Run { file } => run_file(&file),
+        Commands::Run { file, max_steps } => run_file(&file, max_steps),
         Commands::Check { file } => compile(&file).map(|_| println!("{file}: OK")),
         Commands::Version => {
             println!("rivet {}", env!("CARGO_PKG_VERSION"));
@@ -83,10 +88,14 @@ fn compile(path: &str) -> Result<(SourceFile, Program), String> {
     Ok((file, program))
 }
 
-fn run_file(path: &str) -> Result<(), String> {
+fn run_file(path: &str, max_steps: Option<u64>) -> Result<(), String> {
     let (file, program) = compile(path)?;
-    rivet_interp::run(&program, &mut std::io::stdout().lock())
-        .map_err(|diagnostic| diagnostic.render(&file))
+    let out = &mut std::io::stdout().lock();
+    match max_steps {
+        Some(limit) => rivet_interp::run_with_budget(&program, out, limit),
+        None => rivet_interp::run(&program, out),
+    }
+    .map_err(|diagnostic| diagnostic.render(&file))
 }
 
 /// Every diagnostic, followed by a count.
@@ -117,8 +126,9 @@ mod tests {
 
         let cli = cli.unwrap();
         match cli.command {
-            Commands::Run { file } => {
+            Commands::Run { file, max_steps } => {
                 assert_eq!(file, "program.rivet");
+                assert_eq!(max_steps, None);
             }
             Commands::Check { .. } => panic!("Expected Run command, got Check"),
             Commands::Version => panic!("Expected Run, got Version"),
@@ -144,6 +154,7 @@ mod tests {
     fn test_file_path_method() {
         let run = Commands::Run {
             file: String::from("test.rivet"),
+            max_steps: None,
         };
         assert_eq!(run.file_path(), "test.rivet");
 

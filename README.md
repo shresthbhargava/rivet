@@ -4,7 +4,8 @@ Rivet is an experimental programming language written in Rust.
 
 > **Status: early prototype.** Rivet type-checks and runs small programs:
 > functions, `while` loops, variables, integers, booleans, strings, `if` and
-> `print`. There is no capability system or AI integration yet.
+> `print`, and an optional step budget. There is no capability system or AI
+> integration yet.
 
 See [docs/STATUS.md](docs/STATUS.md) for exactly what is and is not implemented.
 
@@ -30,6 +31,7 @@ cargo run -p rivet-cli -- run path/to/file.rivet
 |---|---|
 | `rivet check <file>` | Checks syntax, names and types without executing |
 | `rivet run <file>` | Checks the file, then executes it if there are no errors |
+| `rivet run --max-steps <N> <file>` | Also stops after N function calls and loop passes |
 | `rivet version` | Prints the version |
 
 Exit codes: `0` success, `1` the command failed, `2` invalid command line.

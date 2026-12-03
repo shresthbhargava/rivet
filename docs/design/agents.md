@@ -48,6 +48,7 @@ so that adding agents later does not break programs.
   declaration? A list of names restricts nothing unless every effect checks it.
 - Should budgets count deterministic units (steps, calls) rather than wall-clock
   time? Time limits make the same program behave differently on different runs.
+  `rivet run --max-steps` already counts calls and loop passes.
 
 ## Rules worth keeping
 

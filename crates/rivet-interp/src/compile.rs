@@ -24,8 +24,10 @@ pub(crate) enum Op {
     /// Pop a bool and continue at the target if it is false.
     JumpIfFalse(usize),
     Jump(usize),
-    /// The arguments are on top of the stack, in order.
+    /// The arguments are on top of the stack, in order. Costs one step.
     Call(usize),
+    /// Charge one step. Starts every pass through a loop body.
+    Step,
     /// Pop the result and leave the current function.
     Return,
 }
@@ -108,6 +110,7 @@ fn statements(code: &mut Vec<(Op, Span)>, list: &[Stmt], loops: &mut Vec<Loop>) 
                 expression(code, condition);
                 let exit = code.len();
                 code.push((Op::JumpIfFalse(NOWHERE), condition.span));
+                code.push((Op::Step, condition.span));
                 loops.push(Loop {
                     start,
                     breaks: Vec::new(),

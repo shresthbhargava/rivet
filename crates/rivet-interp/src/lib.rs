@@ -28,14 +28,14 @@ pub const MAX_STACK_VALUES: usize = 1 << 20;
 /// Runs a program, writing `print` output to `out`.
 ///
 /// Stops at the first runtime error. Output written before it stays written.
+/// The program may run forever; see [`run_with_budget`].
 pub fn run(program: &Program, out: &mut dyn Write) -> Result<(), Diagnostic> {
-    run_bounded(program, out, u64::MAX)
+    run_with_budget(program, out, u64::MAX)
 }
 
-/// Like [`run`], but also stops after `max_steps` instructions. For hosts that
-/// cannot wait for an arbitrary program, such as tests and fuzzers. What counts
-/// as one instruction is not part of the language and may change.
-pub fn run_bounded(
+/// Like [`run`], but allows at most `max_steps` steps. A step is one function
+/// call or one pass through a loop body, as `docs/semantics.md` defines.
+pub fn run_with_budget(
     program: &Program,
     out: &mut dyn Write,
     max_steps: u64,
@@ -77,12 +77,32 @@ struct Frame<'a> {
     base: usize,
 }
 
+/// Steps still allowed.
+struct Budget {
+    limit: u64,
+    left: u64,
+}
+
+impl Budget {
+    fn charge(&mut self, span: Span) -> Result<(), Diagnostic> {
+        self.left = self.left.checked_sub(1).ok_or_else(|| {
+            let limit = self.limit;
+            error(span, format!("step budget exhausted (limit {limit})"))
+        })?;
+        Ok(())
+    }
+}
+
 fn execute(
     functions: &[Chunk],
     main: &Chunk,
     out: &mut dyn Write,
-    mut steps: u64,
+    max_steps: u64,
 ) -> Result<(), Diagnostic> {
+    let mut budget = Budget {
+        limit: max_steps,
+        left: max_steps,
+    };
     // Variables of each active function, each followed by its pending operands.
     let mut stack: Vec<Value> = vec![Value::Unit; main.slots];
     // Callers of the current frame.
@@ -99,9 +119,6 @@ fn execute(
         };
         let span = *span;
         frame.next += 1;
-        steps = steps
-            .checked_sub(1)
-            .ok_or_else(|| error(span, "step limit exceeded"))?;
         let pop = |stack: &mut Vec<Value>| stack.pop().ok_or_else(|| invalid(span));
 
         match op {
@@ -144,7 +161,9 @@ fn execute(
                 }
             }
             Op::Jump(target) => frame.next = *target,
+            Op::Step => budget.charge(span)?,
             Op::Call(function) => {
+                budget.charge(span)?;
                 let chunk = functions.get(*function).ok_or_else(|| invalid(span))?;
                 if callers.len() == MAX_CALL_DEPTH {
                     return Err(error(

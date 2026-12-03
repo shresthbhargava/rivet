@@ -4,6 +4,12 @@ Rivet has made no release. Versions below 1.0 carry no compatibility promise.
 
 ## [Unreleased]
 
+### Added (budgets)
+
+- `rivet run --max-steps <N>` limits function calls plus loop passes. No limit by
+  default.
+- `rivet_interp::run_with_budget` in the library.
+
 ### Added (loops)
 
 - `let mut`, assignment, `while`, `break` and `continue`.
