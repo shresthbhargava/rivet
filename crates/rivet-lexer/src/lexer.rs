@@ -123,9 +123,19 @@ impl Lexer {
 
                 // Operators
                 '+' => self.single_char_token(TokenKind::Plus),
-                '-' => self.single_char_token(TokenKind::Minus),
                 '*' => self.single_char_token(TokenKind::Star),
                 '/' => self.single_char_token(TokenKind::Slash),
+
+                // - or ->
+                '-' => {
+                    self.advance();
+                    if self.peek() == Some(&'>') {
+                        self.advance();
+                        self.make_token(TokenKind::Arrow, "->", start)
+                    } else {
+                        self.make_token(TokenKind::Minus, "-", start)
+                    }
+                }
 
                 // = or ==
                 '=' => {
@@ -286,6 +296,8 @@ impl Lexer {
             "else" => TokenKind::Else,
             "true" => TokenKind::True,
             "false" => TokenKind::False,
+            "fn" => TokenKind::Fn,
+            "return" => TokenKind::Return,
             _ => TokenKind::Identifier,
         };
 

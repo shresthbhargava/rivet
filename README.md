@@ -3,8 +3,8 @@
 Rivet is an experimental programming language written in Rust.
 
 > **Status: early prototype.** Rivet type-checks and runs small programs:
-> variables, integers, booleans, strings, `if` and `print`. There are no
-> functions or loops yet, and no capability system or AI integration.
+> functions with recursion, variables, integers, booleans, strings, `if` and
+> `print`. There are no loops yet, and no capability system or AI integration.
 
 See [docs/STATUS.md](docs/STATUS.md) for exactly what is and is not implemented.
 
@@ -38,11 +38,11 @@ Exit codes: `0` success, `1` the command failed, `2` invalid command line.
 and source line:
 
 ```text
-error[syntax]: expected end of statement, got '('
- --> example.rivet:1:4
+error[syntax]: expected end of statement, got '1'
+ --> example.rivet:1:5
   |
-1 | foo(1)
-  |    ^
+1 | foo 1
+  |     ^
 
 error: 1 error found
 ```
@@ -65,6 +65,9 @@ if limit > 5 {
 static types with local inference, no implicit conversions, and overflow or
 division by zero stop the program.
 
+Functions have typed parameters and may recurse. See
+[examples/functions.rivet](examples/functions.rivet).
+
 ## Layout
 
 | Path | Contents |
@@ -72,7 +75,7 @@ division by zero stop the program.
 | `crates/rivet-lexer` | Source positions, diagnostics, and source text to tokens |
 | `crates/rivet-parser` | Tokens to syntax tree |
 | `crates/rivet-sema` | Name resolution and type checking |
-| `crates/rivet-interp` | Executes checked programs |
+| `crates/rivet-interp` | Compiles checked programs and runs them |
 | `crates/rivet-cli` | The `rivet` binary |
 | `docs/semantics.md` | What programs mean |
 | `docs/STATUS.md` | Implementation status, grammar and newline rules |

@@ -20,6 +20,8 @@ pub enum TokenKind {
     Else,
     True,
     False,
+    Fn,
+    Return,
 
     // Literals
     Identifier,
@@ -39,6 +41,8 @@ pub enum TokenKind {
     LessEquals,
     GreaterEquals,
     Dot,
+    /// `->`
+    Arrow,
 
     // Delimiters
     LeftParen,

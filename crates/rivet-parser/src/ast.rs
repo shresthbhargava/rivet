@@ -43,8 +43,28 @@ pub enum StmtKind {
     Print(Expr),
     /// `if condition { ... } else { ... }`
     If(IfStmt),
+    /// `fn name(a: i32) -> i32 { ... }`
+    Fn(FnDecl),
+    /// `return` or `return x`
+    Return(Option<Expr>),
     /// An expression used as a statement.
     Expr(Expr),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FnDecl {
+    pub name: Ident,
+    pub params: Vec<Param>,
+    /// `None` if there is no `->`.
+    pub return_type: Option<TypeExpr>,
+    pub body: Block,
+}
+
+/// `name: type`
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Param {
+    pub name: Ident,
+    pub ty: TypeExpr,
 }
 
 /// The part shared by `let` and `const`.
@@ -102,6 +122,11 @@ pub enum ExprKind {
     String(String),
     Bool(bool),
     Name(String),
+    /// `callee(args)`. The span includes the closing parenthesis.
+    Call {
+        callee: Ident,
+        args: Vec<Expr>,
+    },
     Binary {
         left: Box<Expr>,
         op: BinaryOp,
@@ -142,7 +167,7 @@ pub enum BinaryOpKind {
 // TYPE ANNOTATIONS
 // ==========================================================================
 
-/// A type as written after `:`.
+/// A type as written after `:` or `->`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TypeExpr {
     pub kind: TypeKind,

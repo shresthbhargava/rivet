@@ -48,6 +48,31 @@ impl<'a> Walker<'a> {
                 self.node("print", s.span, &[e.span]);
                 self.expr(e);
             }
+            StmtKind::Fn(f) => {
+                let mut children = vec![f.name.span];
+                for p in &f.params {
+                    children.extend([p.name.span, p.ty.span]);
+                }
+                children.extend(f.return_type.iter().map(|t| t.span));
+                children.push(f.body.span);
+                self.node("fn", s.span, &children);
+                self.node("name", f.name.span, &[]);
+                for p in &f.params {
+                    self.node("name", p.name.span, &[]);
+                    self.node("type", p.ty.span, &[]);
+                }
+                if let Some(ty) = &f.return_type {
+                    self.node("type", ty.span, &[]);
+                }
+                self.block(&f.body);
+            }
+            StmtKind::Return(value) => {
+                let children: Vec<Span> = value.iter().map(|e| e.span).collect();
+                self.node("return", s.span, &children);
+                if let Some(e) = value {
+                    self.expr(e);
+                }
+            }
             StmtKind::Expr(e) => {
                 assert_eq!(s.span, e.span);
                 self.node("expr-stmt", s.span, &[e.span]);
@@ -78,6 +103,13 @@ impl<'a> Walker<'a> {
             ExprKind::String(_) => self.node("string", e.span, &[]),
             ExprKind::Bool(_) => self.node("bool", e.span, &[]),
             ExprKind::Name(_) => self.node("var", e.span, &[]),
+            ExprKind::Call { callee, args } => {
+                let mut children = vec![callee.span];
+                children.extend(args.iter().map(|a| a.span));
+                self.node("call", e.span, &children);
+                self.node("callee", callee.span, &[]);
+                args.iter().for_each(|a| self.expr(a));
+            }
             ExprKind::Binary { left, op, right } => {
                 self.node("binary", e.span, &[left.span, op.span, right.span]);
                 self.expr(left);
@@ -189,5 +221,30 @@ fn empty_blocks_and_programs() {
     assert_eq!(
         nodes("if a {}"),
         [("if", "if a {}"), ("var", "a"), ("block", "{}")]
+    );
+}
+
+#[test]
+fn functions_returns_and_calls() {
+    let source = "fn f(a: i32) -> i64 {\n  return g(a, 2)\n}\nfn h() { return }";
+    assert_eq!(
+        nodes(source),
+        [
+            ("fn", "fn f(a: i32) -> i64 {\n  return g(a, 2)\n}"),
+            ("name", "f"),
+            ("name", "a"),
+            ("type", "i32"),
+            ("type", "i64"),
+            ("block", "{\n  return g(a, 2)\n}"),
+            ("return", "return g(a, 2)"),
+            ("call", "g(a, 2)"),
+            ("callee", "g"),
+            ("var", "a"),
+            ("int", "2"),
+            ("fn", "fn h() { return }"),
+            ("name", "h"),
+            ("block", "{ return }"),
+            ("return", "return"),
+        ]
     );
 }

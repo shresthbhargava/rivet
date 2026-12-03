@@ -24,6 +24,11 @@ programs.
 | Overflow and division by zero stop the program | Silent wrapping would hide bugs and could differ between builds |
 | No redeclaration in one scope; inner blocks may shadow | Catches typos while keeping blocks independent |
 | Member access is an error | No value has fields yet |
+| Parameter types are required; no inference across functions | Signatures document themselves and errors stay local |
+| `return` is explicit; no value from the last expression | Adding tail values later is compatible |
+| Functions cannot read top-level variables | Everything a function depends on is visible in its signature, which capabilities will need |
+| Functions only at top level, not values | Closures and function types are a separate design |
+| `unit` cannot be stored, printed or compared | Nothing needs it yet |
 
 ## Open
 
@@ -31,3 +36,5 @@ programs.
 - How a `unit` value is written, or whether it needs to be.
 - How `const` differs from `let` once assignment exists, or whether one goes.
 - How to write the smallest `i64`.
+- A time or step budget for running programs, and who sets it.
+- Whether a runtime error should show the chain of calls that led to it.

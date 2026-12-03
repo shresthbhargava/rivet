@@ -15,6 +15,36 @@ What a Rivet program means. `rivet check` enforces the static rules;
   `let x = x + 1` reads the outer `x`.
 - There is no assignment. `let` and `const` currently behave the same.
 
+## Functions
+
+```rivet
+fn factorial(n: i32) -> i32 {
+    if n <= 1 {
+        return 1
+    }
+    return n * factorial(n - 1)
+}
+
+print factorial(5)
+```
+
+- Functions are declared at the top level only. They can be called anywhere in
+  the file, including before their declaration, so they may call each other.
+- Every parameter needs a type. Without `-> type` a function returns `unit`.
+- A function body sees its parameters, its own variables and all functions. It
+  **cannot** use variables declared outside it.
+- A variable or parameter cannot have the name of a function, and two functions
+  cannot share a name.
+- Functions are not values: a function name can only be called.
+- A call needs exactly as many arguments as there are parameters, with matching
+  types. Parameter types guide integer literals, as annotations do.
+- A function that returns a value must reach a `return` on every path. The check
+  looks only at structure: `if` needs an `else` with both branches returning,
+  whatever the condition is.
+- `return` is allowed only inside a function. A `return` at the end of a line
+  returns nothing; the next line is a separate statement.
+- The `(` of a call must be on the same line as the function name.
+
 ## Types
 
 | Type | Values |
@@ -23,9 +53,10 @@ What a Rivet program means. `rivet check` enforces the static rules;
 | `i64` | -9223372036854775808 to 9223372036854775807 |
 | `bool` | `true`, `false` |
 | `string` | UTF-8 text |
-| `unit` | recognized as a name, but no value can be written yet |
+| `unit` | the result of a function that returns nothing |
 
-`f64` and other type names are errors.
+`f64` and other type names are errors. A `unit` result cannot be stored,
+printed, compared or passed: `unit` is only written as a return type.
 
 A binding without an annotation takes the type of its initializer. There are no
 implicit conversions.
@@ -65,7 +96,7 @@ Member access (`a.b`) is an error, because no value has fields.
 
 ## Execution
 
-- Statements run in order. Operands are evaluated left to right.
+- Statements run in order. Operands and arguments are evaluated left to right.
 - A program runs only if it passes every static check.
 - Arithmetic that leaves the range of its type, and division by zero, stop the
   program with `error[runtime]`. Output already printed remains. This is the
@@ -73,4 +104,8 @@ Member access (`a.b`) is an error, because no value has fields.
 - Division truncates toward zero.
 - A program has no access to files, the network, the clock or randomness, so the
   same program always produces the same result.
-- There are no loops or functions, so every program terminates.
+- At most 10000 calls may be active at once, and their variables and pending
+  operands may total at most 1048576 values. Going over stops the program with
+  `error[runtime]`. Both limits are the same in every build.
+- There are no loops, but recursion can run for an extremely long time. There is
+  no time budget yet.

@@ -12,9 +12,18 @@ use crate::Type;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Program {
-    pub body: Vec<Stmt>,
-    /// Number of variable slots the program uses.
+    pub functions: Vec<Function>,
+    /// The top-level statements, which take no parameters.
+    pub main: Function,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Function {
+    /// Number of parameters. They occupy the first slots, in order.
+    pub params: usize,
+    /// Number of variable slots, including parameters.
     pub slots: usize,
+    pub body: Vec<Stmt>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,6 +39,8 @@ pub enum Stmt {
         then_body: Vec<Stmt>,
         else_body: Vec<Stmt>,
     },
+    /// Leave the current function, with a value unless it returns `unit`.
+    Return(Option<Expr>),
     /// Evaluate and discard.
     Eval(Expr),
 }
@@ -48,6 +59,11 @@ pub enum ExprKind {
     String(Rc<str>),
     Bool(bool),
     Local(usize),
+    /// Call `Program::functions[function]`.
+    Call {
+        function: usize,
+        args: Vec<Expr>,
+    },
     Negate(Box<Expr>),
     Binary {
         op: BinaryOpKind,

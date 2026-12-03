@@ -6,6 +6,7 @@
 pub mod ir;
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use rivet_parser::{
     self as ast, BinaryOpKind, Category, Diagnostic, ExprKind, Span, StmtKind, TypeKind,
@@ -40,19 +41,37 @@ impl Type {
 /// Checks a program that parsed without errors.
 pub fn check(program: &ast::Program) -> Result<ir::Program, Vec<Diagnostic>> {
     let mut checker = Checker {
+        functions: HashMap::new(),
         scopes: vec![HashMap::new()],
         slots: 0,
+        outer: Vec::new(),
+        return_type: None,
+        bodies: Vec::new(),
         diagnostics: Vec::new(),
     };
-    let body = checker.statements(&program.statements);
-    if checker.diagnostics.is_empty() {
-        Ok(ir::Program {
-            body,
-            slots: checker.slots,
-        })
-    } else {
-        Err(checker.diagnostics)
+    // Signatures first, so that calls may precede declarations.
+    for statement in &program.statements {
+        if let StmtKind::Fn(decl) = &statement.kind {
+            checker.signature(decl);
+        }
     }
+    let body = checker.statements(&program.statements, true);
+
+    if !checker.diagnostics.is_empty() {
+        checker.diagnostics.sort_by_key(|d| d.span.start);
+        checker.diagnostics.truncate(MAX_DIAGNOSTICS);
+        return Err(checker.diagnostics);
+    }
+    // With no errors, every function has a body, numbered from zero.
+    checker.bodies.sort_by_key(|(index, _)| *index);
+    Ok(ir::Program {
+        functions: checker.bodies.into_iter().map(|(_, f)| f).collect(),
+        main: ir::Function {
+            params: 0,
+            slots: checker.slots,
+            body,
+        },
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -63,11 +82,38 @@ struct Symbol {
     ty: Option<Type>,
 }
 
+#[derive(Clone)]
+struct Signature {
+    index: usize,
+    /// Where the name is declared, to tell a declaration from a duplicate.
+    declared: Span,
+    /// `None` for a type that was already reported as wrong, here and below.
+    params: Rc<[Option<Type>]>,
+    result: Option<Type>,
+}
+
+type Scope<'a> = HashMap<&'a str, Symbol>;
+
 struct Checker<'a> {
+    functions: HashMap<&'a str, Signature>,
     /// Innermost scope last.
-    scopes: Vec<HashMap<&'a str, Symbol>>,
+    scopes: Vec<Scope<'a>>,
+    /// Slots used so far by the function being checked.
     slots: usize,
+    /// Top-level scopes, set aside while checking a function body. Only used to
+    /// explain why one of their names cannot be found.
+    outer: Vec<Scope<'a>>,
+    /// `None` outside a function; `Some(None)` if the return type is invalid.
+    return_type: Option<Option<Type>>,
+    bodies: Vec<(usize, ir::Function)>,
     diagnostics: Vec<Diagnostic>,
+}
+
+/// Where a type annotation appears; `unit` is only allowed as a result.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Position {
+    Value,
+    Result,
 }
 
 /// In the methods below, `None` means "an error was already reported".
@@ -76,10 +122,10 @@ impl<'a> Checker<'a> {
         self.push(Diagnostic::new(category, span, message));
     }
 
+    /// `check` sorts by position and truncates, since function signatures are
+    /// checked before the statements around them.
     fn push(&mut self, diagnostic: Diagnostic) {
-        if self.diagnostics.len() < MAX_DIAGNOSTICS {
-            self.diagnostics.push(diagnostic);
-        }
+        self.diagnostics.push(diagnostic);
     }
 
     fn lookup(&self, name: &str) -> Option<Symbol> {
@@ -89,16 +135,126 @@ impl<'a> Checker<'a> {
             .find_map(|scope| scope.get(name).copied())
     }
 
-    fn statements(&mut self, statements: &'a [ast::Stmt]) -> Vec<ir::Stmt> {
-        statements
+    fn signature(&mut self, decl: &'a ast::FnDecl) {
+        let params = decl
+            .params
             .iter()
-            .filter_map(|s| self.statement(s))
-            .collect()
+            .map(|p| self.annotation(&p.ty, Position::Value))
+            .collect::<Vec<_>>()
+            .into();
+        let result = match &decl.return_type {
+            Some(written) => self.annotation(written, Position::Result),
+            None => Some(Type::Unit),
+        };
+        let name = decl.name.name.as_str();
+        if self.functions.contains_key(name) {
+            self.report(
+                Category::Name,
+                decl.name.span,
+                format!("function '{name}' is already declared"),
+            );
+            return;
+        }
+        let signature = Signature {
+            index: self.functions.len(),
+            declared: decl.name.span,
+            params,
+            result,
+        };
+        self.functions.insert(name, signature);
+    }
+
+    fn statements(&mut self, statements: &'a [ast::Stmt], top_level: bool) -> Vec<ir::Stmt> {
+        let mut checked = Vec::new();
+        for statement in statements {
+            match &statement.kind {
+                StmtKind::Fn(decl) if top_level => self.function(decl),
+                StmtKind::Fn(decl) => self.report(
+                    Category::Name,
+                    decl.name.span,
+                    "functions can only be declared at the top level",
+                ),
+                _ => checked.extend(self.statement(statement)),
+            }
+        }
+        checked
+    }
+
+    fn function(&mut self, decl: &'a ast::FnDecl) {
+        let Some(signature) = self.functions.get(decl.name.name.as_str()).cloned() else {
+            return;
+        };
+        // A duplicate's body is checked too, without the types of either
+        // declaration, and then dropped.
+        let duplicate = signature.declared != decl.name.span;
+        let (params, result) = if duplicate {
+            (vec![None; decl.params.len()].into(), None)
+        } else {
+            (signature.params, signature.result)
+        };
+
+        let top_scopes = std::mem::replace(&mut self.scopes, vec![HashMap::new()]);
+        let top_slots = std::mem::replace(&mut self.slots, 0);
+        self.outer = top_scopes;
+        self.return_type = Some(result);
+
+        for (param, &ty) in decl.params.iter().zip(params.iter()) {
+            self.declare(&param.name, ty);
+        }
+        // Parameters and the body's own variables share one scope.
+        let body = self.statements(&decl.body.statements, false);
+
+        if result.is_some_and(|t| t != Type::Unit) && !always_returns(&decl.body.statements) {
+            self.report(
+                Category::Type,
+                decl.name.span,
+                format!(
+                    "function '{}' does not return a value on every path",
+                    decl.name.name
+                ),
+            );
+        }
+
+        let slots = std::mem::replace(&mut self.slots, top_slots);
+        self.scopes = std::mem::take(&mut self.outer);
+        self.return_type = None;
+        if !duplicate {
+            self.bodies.push((
+                signature.index,
+                ir::Function {
+                    params: decl.params.len(),
+                    slots,
+                    body,
+                },
+            ));
+        }
+    }
+
+    /// Adds a variable to the innermost scope and returns its slot.
+    fn declare(&mut self, ident: &'a ast::Ident, ty: Option<Type>) -> Option<usize> {
+        let name = ident.name.as_str();
+        let clash = if self.functions.contains_key(name) {
+            Some(format!("'{name}' is already the name of a function"))
+        } else if self.scopes.last().is_some_and(|s| s.contains_key(name)) {
+            Some(format!("'{name}' is already declared in this scope"))
+        } else {
+            None
+        };
+        if let Some(message) = clash {
+            self.report(Category::Name, ident.span, message);
+            return None;
+        }
+        let slot = self.slots;
+        self.slots += 1;
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.insert(name, Symbol { slot, ty });
+        }
+        Some(slot)
     }
 
     fn block(&mut self, block: &'a ast::Block) -> Vec<ir::Stmt> {
         self.scopes.push(HashMap::new());
-        let body = self.statements(&block.statements);
+        let body = self.statements(&block.statements, false);
         self.scopes.pop();
         body
     }
@@ -106,8 +262,11 @@ impl<'a> Checker<'a> {
     fn statement(&mut self, statement: &'a ast::Stmt) -> Option<ir::Stmt> {
         match &statement.kind {
             StmtKind::Let(binding) | StmtKind::Const(binding) => self.binding(binding),
-            StmtKind::Print(value) => Some(ir::Stmt::Print(self.expr(value, None)?)),
+            StmtKind::Print(value) => Some(ir::Stmt::Print(self.stored(value, None)?)),
             StmtKind::Expr(value) => Some(ir::Stmt::Eval(self.expr(value, None)?)),
+            StmtKind::Return(value) => self.return_statement(value.as_ref(), statement.span),
+            // Handled by `statements`.
+            StmtKind::Fn(_) => None,
             StmtKind::If(node) => {
                 let condition = self.expr(&node.condition, Some(Type::Bool));
                 // Check both blocks even when the condition is wrong.
@@ -125,49 +284,122 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn return_statement(&mut self, value: Option<&'a ast::Expr>, span: Span) -> Option<ir::Stmt> {
+        let Some(result) = self.return_type else {
+            self.report(Category::Type, span, "'return' outside a function");
+            if let Some(value) = value {
+                self.expr(value, None);
+            }
+            return None;
+        };
+        match value {
+            Some(value) => Some(ir::Stmt::Return(Some(self.expr(value, result)?))),
+            None => {
+                if let Some(wanted) = result.filter(|t| *t != Type::Unit) {
+                    self.report(
+                        Category::Type,
+                        span,
+                        format!("this function must return {}", wanted.name()),
+                    );
+                    return None;
+                }
+                Some(ir::Stmt::Return(None))
+            }
+        }
+    }
+
+    /// Checks an expression whose value is kept or shown, so not `unit`.
+    fn stored(&mut self, expr: &'a ast::Expr, expected: Option<Type>) -> Option<ir::Expr> {
+        let typed = self.expr(expr, expected)?;
+        if typed.ty == Type::Unit {
+            self.report(Category::Type, expr.span, "this expression has no value");
+            return None;
+        }
+        Some(typed)
+    }
+
     fn binding(&mut self, binding: &'a ast::Binding) -> Option<ir::Stmt> {
         // Outer `None`: no annotation. Inner `None`: an invalid one.
-        let annotation = binding.ty.as_ref().map(|t| self.annotation(t));
+        let annotation = binding
+            .ty
+            .as_ref()
+            .map(|t| self.annotation(t, Position::Value));
         // The new name is not yet in scope here.
-        let value = self.expr(&binding.value, annotation.flatten());
+        let value = self.stored(&binding.value, annotation.flatten());
         let ty = match annotation {
             Some(declared) => declared,
             None => value.as_ref().map(|v| v.ty),
         };
-
-        let name = binding.name.name.as_str();
-        let scope = self.scopes.last().expect("there is always a scope");
-        if scope.contains_key(name) {
-            self.report(
-                Category::Name,
-                binding.name.span,
-                format!("'{name}' is already declared in this scope"),
-            );
-            return None;
-        }
-        let slot = self.slots;
-        self.slots += 1;
-        if let Some(scope) = self.scopes.last_mut() {
-            scope.insert(name, Symbol { slot, ty });
-        }
+        let slot = self.declare(&binding.name, ty)?;
         Some(ir::Stmt::Store {
             slot,
             value: value?,
         })
     }
 
-    fn annotation(&mut self, written: &ast::TypeExpr) -> Option<Type> {
+    fn annotation(&mut self, written: &ast::TypeExpr, position: Position) -> Option<Type> {
         let message = match &written.kind {
             TypeKind::I32 => return Some(Type::I32),
             TypeKind::I64 => return Some(Type::I64),
             TypeKind::Bool => return Some(Type::Bool),
             TypeKind::String => return Some(Type::String),
-            TypeKind::Unit => return Some(Type::Unit),
+            TypeKind::Unit if position == Position::Result => return Some(Type::Unit),
+            TypeKind::Unit => String::from("'unit' can only be a return type"),
             TypeKind::F64 => String::from("'f64' is not supported yet"),
             TypeKind::Named(name) => format!("unknown type '{name}'"),
         };
         self.report(Category::Type, written.span, message);
         None
+    }
+
+    fn call(
+        &mut self,
+        callee: &'a ast::Ident,
+        args: &'a [ast::Expr],
+        span: Span,
+    ) -> Option<ir::Expr> {
+        let name = callee.name.as_str();
+        // Variables cannot share a function's name, so the order is free.
+        let Some(signature) = self.functions.get(name).cloned() else {
+            let message = if self.lookup(name).is_some() {
+                format!("'{name}' is not a function")
+            } else {
+                format!("cannot find function '{name}'")
+            };
+            self.report(Category::Name, callee.span, message);
+            for arg in args {
+                self.expr(arg, None);
+            }
+            return None;
+        };
+        let wanted = signature.params.len();
+        if args.len() != wanted {
+            let plural = if wanted == 1 { "" } else { "s" };
+            let found = args.len();
+            self.report(
+                Category::Type,
+                span,
+                format!("'{name}' takes {wanted} argument{plural}, found {found}"),
+            );
+            for arg in args {
+                self.expr(arg, None);
+            }
+            return None;
+        }
+        // Check every argument before giving up, to report all their errors.
+        let checked: Vec<Option<ir::Expr>> = args
+            .iter()
+            .zip(signature.params.iter())
+            .map(|(arg, ty)| self.expr(arg, *ty))
+            .collect();
+        Some(ir::Expr {
+            kind: ir::ExprKind::Call {
+                function: signature.index,
+                args: checked.into_iter().collect::<Option<_>>()?,
+            },
+            ty: signature.result?,
+            span,
+        })
     }
 
     /// Checks an expression, requiring `expected` if it is given.
@@ -197,10 +429,11 @@ impl<'a> Checker<'a> {
             ExprKind::Name(name) => match self.lookup(name) {
                 Some(symbol) => (ir::ExprKind::Local(symbol.slot), symbol.ty?),
                 None => {
-                    self.report(Category::Name, span, format!("cannot find name '{name}'"));
+                    self.unknown_name(name, span);
                     return None;
                 }
             },
+            ExprKind::Call { callee, args } => return self.call(callee, args, span),
             ExprKind::Paren(inner) => return self.infer(inner, expected),
             ExprKind::Negate(inner) => {
                 // `-2147483648` is valid although `2147483648` is not.
@@ -233,6 +466,24 @@ impl<'a> Checker<'a> {
             }
         };
         Some(ir::Expr { kind, ty, span })
+    }
+
+    fn unknown_name(&mut self, name: &str, span: Span) {
+        let diagnostic = if self.functions.contains_key(name) {
+            Diagnostic::new(Category::Name, span, format!("'{name}' is a function"))
+                .with_help(format!("call it with {name}(...)"))
+        } else {
+            let diagnostic =
+                Diagnostic::new(Category::Name, span, format!("cannot find name '{name}'"));
+            if self.outer.iter().any(|scope| scope.contains_key(name)) {
+                diagnostic.with_help(
+                    "a function cannot use variables declared outside it; pass a parameter",
+                )
+            } else {
+                diagnostic
+            }
+        };
+        self.push(diagnostic);
     }
 
     fn integer(
@@ -282,6 +533,7 @@ impl<'a> Checker<'a> {
             ExprKind::String(_) => Some(Type::String),
             ExprKind::Bool(_) => Some(Type::Bool),
             ExprKind::Name(name) => self.lookup(name)?.ty,
+            ExprKind::Call { callee, .. } => self.functions.get(callee.name.as_str())?.result,
             ExprKind::Paren(inner) | ExprKind::Negate(inner) => self.fixed_type(inner),
             ExprKind::Binary { left, op, right } if is_arithmetic(op.kind) => {
                 self.fixed_type(left).or_else(|| self.fixed_type(right))
@@ -338,6 +590,17 @@ impl<'a> Checker<'a> {
             span,
         })
     }
+}
+
+/// Whether execution cannot reach the end of these statements.
+fn always_returns(statements: &[ast::Stmt]) -> bool {
+    statements.iter().any(|s| match &s.kind {
+        StmtKind::Return(_) => true,
+        StmtKind::If(node) => node.else_block.as_ref().is_some_and(|else_block| {
+            always_returns(&node.then_block.statements) && always_returns(&else_block.statements)
+        }),
+        _ => false,
+    })
 }
 
 fn is_arithmetic(op: BinaryOpKind) -> bool {

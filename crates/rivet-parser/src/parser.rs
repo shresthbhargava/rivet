@@ -297,6 +297,8 @@ impl Parser {
                 StmtKind::Print(self.parse_expression()?)
             }
             TokenKind::If => StmtKind::If(self.parse_if()?),
+            TokenKind::Fn => StmtKind::Fn(self.parse_fn()?),
+            TokenKind::Return => StmtKind::Return(self.parse_return()?),
             TokenKind::Else => {
                 return Err(self.error_at(start, "'else' without a matching 'if'"));
             }
@@ -356,6 +358,56 @@ impl Parser {
             then_block,
             else_block,
         })
+    }
+
+    /// fn <name> ( [<param> {, <param>}] ) [-> <type>] <block>
+    fn parse_fn(&mut self) -> ParseResult<FnDecl> {
+        self.advance(); // consume 'fn'
+        let name = self.expect_name()?;
+        self.expect(TokenKind::LeftParen)?;
+        let mut params = Vec::new();
+        while !self.at(TokenKind::RightParen) {
+            let name = self.expect_name()?;
+            self.expect(TokenKind::Colon)?;
+            let ty = self.parse_type()?;
+            params.push(Param { name, ty });
+            if !self.at(TokenKind::Comma) {
+                break;
+            }
+            self.advance(); // consume ','
+            if self.at(TokenKind::RightParen) {
+                return Err(self.unexpected("expected a name"));
+            }
+        }
+        self.expect(TokenKind::RightParen)?;
+
+        let return_type = if self.at(TokenKind::Arrow) {
+            self.advance();
+            Some(self.parse_type()?)
+        } else {
+            None
+        };
+        let body = self.parse_block()?;
+        Ok(FnDecl {
+            name,
+            params,
+            return_type,
+            body,
+        })
+    }
+
+    /// return [<expr>]
+    ///
+    /// The statement can end right after `return`, so by the newline rule a
+    /// value must start on the same line.
+    fn parse_return(&mut self) -> ParseResult<Option<Expr>> {
+        self.advance(); // consume 'return'
+        let token = self.peek();
+        if token.newline_before || matches!(token.kind, TokenKind::Eof | TokenKind::RightBrace) {
+            Ok(None)
+        } else {
+            self.parse_expression().map(Some)
+        }
     }
 
     /// { <statement>* }
@@ -531,16 +583,25 @@ impl Parser {
                 self.advance();
                 ExprKind::Bool(false)
             }
-            TokenKind::Identifier => return self.parse_name_or_member(),
+            TokenKind::Identifier => return self.parse_name_member_or_call(),
             TokenKind::LeftParen => return self.parse_parenthesized(),
             _ => return Err(self.unexpected("expected expression")),
         };
         Ok(Expr { kind, span })
     }
 
-    /// <name> [. <field>]
-    fn parse_name_or_member(&mut self) -> ParseResult<Expr> {
+    /// <name> [. <field>] | <name> ( <args> )
+    ///
+    /// The `(` of a call must be on the same line as the name, even inside
+    /// parentheses: a line beginning with `(` is never a call.
+    fn parse_name_member_or_call(&mut self) -> ParseResult<Expr> {
         let token = self.advance();
+        if self.at(TokenKind::LeftParen) && !self.peek().newline_before {
+            return self.parse_call(Ident {
+                name: token.value,
+                span: token.span,
+            });
+        }
         let name = Expr {
             kind: ExprKind::Name(token.value),
             span: token.span,
@@ -558,6 +619,39 @@ impl Parser {
                 field,
             },
         })
+    }
+
+    /// ( [<expr> {, <expr>}] ), after the callee. Counts toward the nesting
+    /// limit like a parenthesis.
+    fn parse_call(&mut self, callee: Ident) -> ParseResult<Expr> {
+        self.enter_nesting()?;
+        self.advance(); // consume '('
+        self.parens += 1;
+        let result = self.parse_arguments();
+        self.parens -= 1;
+        self.depth -= 1;
+        let (args, close) = result?;
+        Ok(Expr {
+            span: callee.span.to(close),
+            kind: ExprKind::Call { callee, args },
+        })
+    }
+
+    /// The arguments and the span of the closing parenthesis.
+    fn parse_arguments(&mut self) -> ParseResult<(Vec<Expr>, Span)> {
+        let mut args = Vec::new();
+        while !self.at(TokenKind::RightParen) {
+            args.push(self.parse_comparison()?);
+            if !self.at(TokenKind::Comma) {
+                break;
+            }
+            self.advance(); // consume ','
+            if self.at(TokenKind::RightParen) {
+                return Err(self.unexpected("expected expression"));
+            }
+        }
+        let close = self.expect(TokenKind::RightParen)?.span;
+        Ok((args, close))
     }
 
     /// ( <expr> )
@@ -621,7 +715,11 @@ fn is_reserved_for_agents(kind: &TokenKind) -> bool {
 
 fn is_reserved(kind: &TokenKind) -> bool {
     use TokenKind::*;
-    is_reserved_for_agents(kind) || matches!(kind, Let | Const | Print | If | Else | True | False)
+    is_reserved_for_agents(kind)
+        || matches!(
+            kind,
+            Let | Const | Print | If | Else | True | False | Fn | Return
+        )
 }
 
 /// Tokens that could only be read as extending the expression before them.
@@ -649,6 +747,8 @@ fn spelling(kind: &TokenKind) -> &'static str {
         TokenKind::LeftBrace => "'{'",
         TokenKind::RightBrace => "'}'",
         TokenKind::RightParen => "')'",
+        TokenKind::LeftParen => "'('",
+        TokenKind::Colon => "':'",
         _ => "a different token",
     }
 }

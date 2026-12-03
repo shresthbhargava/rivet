@@ -25,7 +25,7 @@ cargo test --workspace --locked
 - Every bug fix comes with a test that fails without it.
 - A change to accepted syntax or behavior updates `docs/STATUS.md`,
   `docs/semantics.md` and `CHANGELOG.md` in the same change.
-- Lexer, parser, checker and interpreter must return errors, never panic,
+- Lexer, parser, checker, compiler and machine must return errors, never panic,
   whatever the input. Any new recursion needs a depth bound.
 - Report source errors as a `Diagnostic` with the span of the offending text,
   not as a string.

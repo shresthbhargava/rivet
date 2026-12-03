@@ -19,10 +19,10 @@ fn report(source: &str) -> Vec<String> {
 #[test]
 fn independent_errors_are_all_reported() {
     assert_eq!(
-        report("let = 1\nprint 2\nfoo(1)\nlet y: = 3\nprint )\n"),
+        report("let = 1\nprint 2\nfoo 1\nlet y: = 3\nprint )\n"),
         [
             "1:5 syntax: expected a name, got '='",
-            "3:4 syntax: expected end of statement, got '('",
+            "3:5 syntax: expected end of statement, got '1'",
             "4:8 syntax: expected type, got '='",
             "5:7 syntax: expected expression, got ')'",
         ]

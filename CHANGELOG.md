@@ -4,6 +4,20 @@ Rivet has made no release. Versions below 1.0 carry no compatibility promise.
 
 ## [Unreleased]
 
+### Added (functions)
+
+- `fn` declarations with typed parameters and optional return type, `return`,
+  calls and recursion.
+- Call depth limit of 10000 and stack limit of 1048576 values.
+
+### Changed (functions; may reject or reinterpret older input)
+
+- `fn` and `return` are keywords and can no longer be names.
+- `name(...)` on one line is a call. It used to be a syntax error.
+- `unit` is only accepted as a return type.
+- The interpreter now compiles to instructions and runs them on its own stack.
+  `rivet_sema::ir::Program` holds functions and a top-level body.
+
 ### Added (execution)
 
 - `rivet run <file>` executes programs.

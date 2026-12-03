@@ -70,12 +70,12 @@ fn check_shows_the_source_line_for_parse_errors() {
 
 #[test]
 fn check_reports_several_errors() {
-    let out = check("several.rivet", b"let = 1\nprint )\nfoo(1)\n");
+    let out = check("several.rivet", b"let = 1\nprint )\nfoo 1\n");
     assert_rejected(&out, "error: 3 errors found");
     for position in [
         "several.rivet:1:5",
         "several.rivet:2:7",
-        "several.rivet:3:4",
+        "several.rivet:3:5",
     ] {
         assert!(stderr(&out).contains(position), "{}", stderr(&out));
     }
@@ -165,4 +165,27 @@ fn the_example_program_runs() {
     let out = rivet(&["run", path]);
     assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
     assert_eq!(stdout(&out), "hello\n");
+}
+
+#[test]
+fn run_handles_the_deepest_accepted_calls() {
+    let source = format!(
+        "fn f(n: i32) -> i32 {{ return n }}\nprint {}7{}\n",
+        "f(".repeat(128),
+        ")".repeat(128)
+    );
+    let out = run("deep_calls.rivet", source.as_bytes());
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
+    assert_eq!(stdout(&out), "7\n");
+}
+
+#[test]
+fn the_function_example_runs() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/functions.rivet"
+    );
+    let out = rivet(&["run", path]);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
+    assert_eq!(stdout(&out), "120\n610\n");
 }

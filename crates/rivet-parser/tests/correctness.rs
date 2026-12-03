@@ -42,7 +42,7 @@ fn count(source: &str) -> usize {
 #[test]
 fn trailing_tokens_on_the_same_line_are_rejected() {
     let end = "expected end of statement";
-    fails("foo(1)", 1, 4, end);
+    fails("foo 1", 1, 5, end);
     fails("let x = 12abc", 1, 11, end);
     fails("print x y", 1, 9, end);
     fails("let x = 1 let y = 2", 1, 11, end);

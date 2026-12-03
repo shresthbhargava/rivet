@@ -231,7 +231,12 @@ fn unsupported_types_and_members() {
         "Foo",
         "unknown type 'Foo'",
     );
-    rejects("let a: unit = 1", Category::Type, "1", "expected unit");
+    rejects(
+        "let a: unit = 1",
+        Category::Type,
+        "unit",
+        "can only be a return type",
+    );
     rejects("let a = 1\nprint a.b", Category::Type, "b", "field 'b'");
 }
 

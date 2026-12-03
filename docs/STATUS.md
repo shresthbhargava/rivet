@@ -13,8 +13,9 @@ behavior it covers.
 | Diagnostics | Lexical, syntax, name, type and runtime errors, with source lines |
 | Name resolution and scopes | Implemented; see [semantics.md](semantics.md) |
 | Type checking | Implemented for `i32`, `i64`, `bool`, `string`; no `f64` |
-| Interpreter | Implemented; tree-walking |
-| Functions, loops, assignment | Not implemented |
+| Functions | Implemented, top level only, with recursion |
+| Interpreter | Implemented; compiles to instructions for a stack machine |
+| Loops, assignment | Not implemented |
 | Agents, budgets, capabilities | Not in the grammar; see [design/agents.md](design/agents.md) |
 | `belief<T>`, provenance | Not implemented, no syntax |
 | AI integration | Not implemented |
@@ -30,7 +31,8 @@ Names, types and execution are specified in [semantics.md](semantics.md).
 - Integers are ASCII digits, at most `9223372036854775807`. The type checker
   rejects a literal that does not fit its type.
 - Strings use double quotes, may span lines, and support `\n`, `\t`, `\\` and `\"`.
-- Keywords: `const`, `else`, `false`, `if`, `let`, `print`, `true`.
+- Keywords: `const`, `else`, `false`, `fn`, `if`, `let`, `print`, `return`,
+  `true`.
 - Reserved for later, with no syntax today: `agent`, `behavior`, `message`, `on`,
   `send`, `spawn`.
 
@@ -42,11 +44,14 @@ Names, types and execution are specified in [semantics.md](semantics.md).
 program   = { statement END } ;
 block     = "{" { statement END } "}" ;
 
-statement = let | const | print | if | expr ;
+statement = let | const | print | if | fn | return | expr ;
 let       = "let"   IDENT [ ":" type ] "=" expr ;
 const     = "const" IDENT [ ":" type ] "=" expr ;
 print     = "print" expr ;
 if        = "if" expr block [ "else" block ] ;
+fn        = "fn" IDENT "(" [ param { "," param } ] ")" [ "->" type ] block ;
+param     = IDENT ":" type ;
+return    = "return" [ expr ] ;
 type      = IDENT ;
 
 expr      = additive { ( "==" | "!=" | "<" | ">" | "<=" | ">=" ) additive } ;
@@ -55,6 +60,7 @@ term      = unary   { ( "*" | "/" ) unary } ;
 unary     = "-" unary | primary ;
 primary   = INTEGER | STRING | "true" | "false"
           | IDENT [ "." IDENT ]
+          | IDENT "(" [ expr { "," expr } ] ")"
           | "(" expr ")" ;
 ```
 
@@ -99,7 +105,13 @@ A newline ends a statement **only where the statement could already end**:
    (y)          # two statements
    ```
 
-5. **`else` may start a new line.** This is the only token that attaches to a
+   For the same reason the `(` of a call must be on the same line as the name,
+   even inside parentheses.
+
+5. **`return` takes a value only from its own line.** `return` is already
+   complete, so a following line is a separate statement.
+
+6. **`else` may start a new line.** This is the only token that attaches to a
    complete construct from a following line; it cannot begin a statement.
 
 Rule 3 also applies to `if` conditions: `if x`, newline, `== 1 {` is an error.
@@ -114,11 +126,11 @@ node covers the whole file.
 ## Diagnostics
 
 ```text
-error[syntax]: expected end of statement, got '('
- --> example.rivet:1:4
+error[syntax]: expected end of statement, got '1'
+ --> example.rivet:1:5
   |
-1 | foo(1)
-  |    ^
+1 | foo 1
+  |     ^
 ```
 
 - Categories: `lexical`, `syntax`, `limit`, `name`, `type` and `runtime`.
@@ -138,10 +150,12 @@ caused only by an already reported lexical error is suppressed.
 
 ## Limits
 
-- Blocks, parentheses and unary `-` may nest at most 128 levels in total. Going
+- Blocks, parentheses, calls and unary `-` may nest at most 128 levels in total. Going
   over is reported as `error[limit]: maximum expression nesting exceeded`.
 - One expression may contain at most 512 binary operators.
-- The parser, checker and interpreter are recursive. A debug build of the parser
+- Running programs have call depth and stack limits; see
+  [semantics.md](semantics.md).
+- The parser, checker and compiler are recursive. A debug build of the parser
   needs about 9 KB of stack per block level, so `rivet` runs on an 8 MiB thread.
   Release builds need far less. Code that calls these libraries on a small thread
   must give it a comparable stack.

@@ -16,7 +16,9 @@ fuzz_target!(|data: &[u8]| {
     let Ok(program) = rivet_sema::check(&tree) else {
         return;
     };
-    if let Err(error) = rivet_interp::run(&program, &mut std::io::sink()) {
+    // Recursion can run practically forever, so bound the work.
+    let result = rivet_interp::run_bounded(&program, &mut std::io::sink(), 100_000);
+    if let Err(error) = result {
         assert!(!error.message.starts_with("internal error"), "{error:?}");
     }
 });
