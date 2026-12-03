@@ -1,0 +1,11 @@
+[package]
+name = "rivet-interp"
+version = "0.1.0"
+edition = "2021"
+description = "Interpreter for checked Rivet programs"
+publish = false
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+rivet-parser = { path = "../rivet-parser" }
+rivet-sema = { path = "../rivet-sema" }

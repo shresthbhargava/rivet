@@ -1,0 +1,76 @@
+# Semantics
+
+What a Rivet program means. `rivet check` enforces the static rules;
+`rivet run` follows the execution rules. The grammar is in
+[STATUS.md](STATUS.md).
+
+## Names and scope
+
+- A name must be declared with `let` or `const` before it is used.
+- Each `{ ... }` block opens a new scope. A name declared in a block is not
+  visible after it.
+- Declaring a name twice in the same scope is an error. An inner block may
+  declare a name again, hiding the outer one until the block ends.
+- A binding is not visible in its own initializer, so in an inner block
+  `let x = x + 1` reads the outer `x`.
+- There is no assignment. `let` and `const` currently behave the same.
+
+## Types
+
+| Type | Values |
+|---|---|
+| `i32` | -2147483648 to 2147483647 |
+| `i64` | -9223372036854775808 to 9223372036854775807 |
+| `bool` | `true`, `false` |
+| `string` | UTF-8 text |
+| `unit` | recognized as a name, but no value can be written yet |
+
+`f64` and other type names are errors.
+
+A binding without an annotation takes the type of its initializer. There are no
+implicit conversions.
+
+### Integer literals
+
+A literal takes the integer type its context requires: the annotation, or the
+other operand of an arithmetic or comparison operator. With no such context it
+is `i32`. A literal that does not fit its type is an error.
+
+```rivet
+let a: i64 = 5000000000
+let b = a + 1            # 1 is i64, and so is b
+let c = -2147483648      # smallest i32
+```
+
+The smallest `i64` cannot be written as a literal.
+
+## Operators
+
+| Operator | Operands | Result |
+|---|---|---|
+| `-x` | `i32` or `i64` | same type |
+| `+ - * /` | two of the same integer type | that type |
+| `< > <= >=` | two of the same integer type | `bool` |
+| `== !=` | two of the same type: integer, `bool` or `string` | `bool` |
+
+Strings cannot be joined. Comparisons do not chain: `1 < 2 < 3` is a type error.
+Member access (`a.b`) is an error, because no value has fields.
+
+## Statements
+
+- `if` requires a `bool` condition.
+- `print` writes one value and a newline: integers in decimal, booleans as
+  `true` or `false`, strings as their raw text.
+- An expression statement is evaluated and its value discarded.
+
+## Execution
+
+- Statements run in order. Operands are evaluated left to right.
+- A program runs only if it passes every static check.
+- Arithmetic that leaves the range of its type, and division by zero, stop the
+  program with `error[runtime]`. Output already printed remains. This is the
+  same in debug and release builds.
+- Division truncates toward zero.
+- A program has no access to files, the network, the clock or randomness, so the
+  same program always produces the same result.
+- There are no loops or functions, so every program terminates.

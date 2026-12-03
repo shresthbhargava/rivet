@@ -7,6 +7,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use rivet_parser::{parse_source, Diagnostic, SourceFile, MAX_DIAGNOSTICS};
+use rivet_sema::ir::Program;
 
 #[derive(Parser, Debug)]
 #[command(name = "rivet", version, about)]
@@ -17,10 +18,10 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
-    /// Execute a program (not implemented yet)
+    /// Check a program, then execute it
     Run { file: String },
 
-    /// Check a source file for lexical and syntax errors
+    /// Check a source file for syntax, name and type errors
     Check { file: String },
 
     /// Print the version
@@ -38,7 +39,7 @@ impl Commands {
     }
 }
 
-/// Stack for the whole run. The parser recurses once per nesting level, and a
+/// Stack for the whole run. The front end recurses once per nesting level, and a
 /// debug build needs about 9 KB per block level, so the 1 MiB default of the
 /// main thread is too small for the 128-level limit.
 const STACK_BYTES: usize = 8 * 1024 * 1024;
@@ -53,39 +54,39 @@ fn main() -> ExitCode {
 }
 
 fn run() -> ExitCode {
-    match Cli::parse().command {
-        Commands::Run { file } => {
-            eprintln!("error: cannot run '{file}': `rivet run` is not implemented yet");
-            eprintln!("Rivet has no interpreter; `rivet check` verifies syntax.");
-            ExitCode::FAILURE
-        }
-        Commands::Check { file } => match check_file(&file) {
-            Ok(()) => {
-                println!("{file}: syntax OK");
-                ExitCode::SUCCESS
-            }
-            Err(diagnostics) => {
-                eprint!("{diagnostics}");
-                ExitCode::FAILURE
-            }
-        },
+    let outcome = match Cli::parse().command {
+        Commands::Run { file } => run_file(&file),
+        Commands::Check { file } => compile(&file).map(|_| println!("{file}: OK")),
         Commands::Version => {
             println!("rivet {}", env!("CARGO_PKG_VERSION"));
-            ExitCode::SUCCESS
+            Ok(())
+        }
+    };
+    match outcome {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprint!("{message}");
+            ExitCode::FAILURE
         }
     }
 }
 
-/// Reads, tokenizes and parses one file. This checks syntax only: there is no
-/// name resolution or type checking yet. On failure returns the text to print.
-fn check_file(path: &str) -> Result<(), String> {
+/// Reads, parses and checks one file. On failure returns the text to print.
+fn compile(path: &str) -> Result<(SourceFile, Program), String> {
     let source =
         fs::read_to_string(path).map_err(|e| format!("error: cannot read '{path}': {e}\n"))?;
     let file = SourceFile::new(path, source);
 
-    parse_source(file.text())
-        .map(|_| ())
-        .map_err(|diagnostics| report(&file, &diagnostics))
+    let program = parse_source(file.text())
+        .and_then(|tree| rivet_sema::check(&tree))
+        .map_err(|diagnostics| report(&file, &diagnostics))?;
+    Ok((file, program))
+}
+
+fn run_file(path: &str) -> Result<(), String> {
+    let (file, program) = compile(path)?;
+    rivet_interp::run(&program, &mut std::io::stdout().lock())
+        .map_err(|diagnostic| diagnostic.render(&file))
 }
 
 /// Every diagnostic, followed by a count.

@@ -26,6 +26,10 @@ jobs:
         working-directory: crates/rivet-parser/fuzz
         run: cargo +nightly fuzz run parse -- -max_total_time=60
 
+      - name: Fuzz checker and interpreter
+        working-directory: crates/rivet-parser/fuzz
+        run: cargo +nightly fuzz run run -- -max_total_time=60
+
       - name: Fuzz lexer
         working-directory: crates/rivet-parser/fuzz
         run: cargo +nightly fuzz run lex -- -max_total_time=60

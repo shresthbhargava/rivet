@@ -139,7 +139,17 @@ name = "rivet-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "rivet-interp",
  "rivet-parser",
+ "rivet-sema",
+]
+
+[[package]]
+name = "rivet-interp"
+version = "0.1.0"
+dependencies = [
+ "rivet-parser",
+ "rivet-sema",
 ]
 
 [[package]]
@@ -151,6 +161,13 @@ name = "rivet-parser"
 version = "0.1.0"
 dependencies = [
  "rivet-lexer",
+]
+
+[[package]]
+name = "rivet-sema"
+version = "0.1.0"
+dependencies = [
+ "rivet-parser",
 ]
 
 [[package]]

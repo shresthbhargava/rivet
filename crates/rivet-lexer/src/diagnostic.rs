@@ -19,6 +19,12 @@ pub enum Category {
     Syntax,
     /// The program is well formed but exceeds a fixed limit of the compiler.
     Limit,
+    /// A name is unknown or declared twice.
+    Name,
+    /// A value is used where its type is not allowed.
+    Type,
+    /// The program failed while running.
+    Runtime,
 }
 
 impl Category {
@@ -27,6 +33,9 @@ impl Category {
             Category::Lexical => "lexical",
             Category::Syntax => "syntax",
             Category::Limit => "limit",
+            Category::Name => "name",
+            Category::Type => "type",
+            Category::Runtime => "runtime",
         }
     }
 }

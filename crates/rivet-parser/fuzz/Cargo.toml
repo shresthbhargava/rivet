@@ -3,6 +3,7 @@ name = "rivet-parser-fuzz"
 version = "0.0.0"
 edition = "2021"
 publish = false
+license = "MIT OR Apache-2.0"
 
 [package.metadata]
 cargo-fuzz = true
@@ -14,7 +15,9 @@ members = ["."]
 [dependencies]
 libfuzzer-sys = "0.4"
 rivet-parser = { path = ".." }
+rivet-interp = { path = "../../rivet-interp" }
 rivet-lexer = { path = "../../rivet-lexer" }
+rivet-sema = { path = "../../rivet-sema" }
 
 [[bin]]
 name = "parse"
@@ -26,6 +29,13 @@ bench = false
 [[bin]]
 name = "lex"
 path = "fuzz_targets/lex.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "run"
+path = "fuzz_targets/run.rs"
 test = false
 doc = false
 bench = false

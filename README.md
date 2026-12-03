@@ -2,9 +2,9 @@
 
 Rivet is an experimental programming language written in Rust.
 
-> **Status: early prototype.** Rivet can check the *syntax* of a source file.
-> It cannot run programs. There is no interpreter, runtime, type checker,
-> capability system or AI integration.
+> **Status: early prototype.** Rivet type-checks and runs small programs:
+> variables, integers, booleans, strings, `if` and `print`. There are no
+> functions or loops yet, and no capability system or AI integration.
 
 See [docs/STATUS.md](docs/STATUS.md) for exactly what is and is not implemented.
 
@@ -23,13 +23,13 @@ You need a recent stable Rust toolchain.
 
 ```sh
 cargo build --workspace
-cargo run -p rivet-cli -- check path/to/file.rivet
+cargo run -p rivet-cli -- run path/to/file.rivet
 ```
 
 | Command | What it does |
 |---|---|
-| `rivet check <file>` | Reads, tokenizes and parses the file |
-| `rivet run <file>` | Always fails: execution is not implemented |
+| `rivet check <file>` | Checks syntax, names and types without executing |
+| `rivet run <file>` | Checks the file, then executes it if there are no errors |
 | `rivet version` | Prints the version |
 
 Exit codes: `0` success, `1` the command failed, `2` invalid command line.
@@ -49,9 +49,6 @@ error: 1 error found
 
 ## Example
 
-This program passes `rivet check`. Passing means only that it is well formed:
-nothing here executes, and names and types are not checked.
-
 ```rivet
 # Comments start with '#'.
 let limit: i32 = 10
@@ -64,13 +61,20 @@ if limit > 5 {
 }
 ```
 
+`rivet run` prints `hello`. The rules are in [docs/semantics.md](docs/semantics.md):
+static types with local inference, no implicit conversions, and overflow or
+division by zero stop the program.
+
 ## Layout
 
 | Path | Contents |
 |---|---|
 | `crates/rivet-lexer` | Source positions, diagnostics, and source text to tokens |
 | `crates/rivet-parser` | Tokens to syntax tree |
+| `crates/rivet-sema` | Name resolution and type checking |
+| `crates/rivet-interp` | Executes checked programs |
 | `crates/rivet-cli` | The `rivet` binary |
+| `docs/semantics.md` | What programs mean |
 | `docs/STATUS.md` | Implementation status, grammar and newline rules |
 | `docs/design/` | Decisions and plans that are not implemented |
 
@@ -81,4 +85,5 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Changes are listed in
 
 ## License
 
-No license has been chosen yet.
+Licensed under either of [Apache License 2.0](LICENSE-APACHE) or
+[MIT license](LICENSE-MIT), at your option.

@@ -41,7 +41,7 @@ fn assert_rejected(out: &Output, expected: &str) {
 fn check_accepts_valid_source() {
     let out = check("valid.rivet", b"let x = 10\nprint x\n");
     assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
-    assert!(stdout(&out).contains("syntax OK"));
+    assert!(stdout(&out).contains(": OK"));
     assert_eq!(stderr(&out), "");
 }
 
@@ -99,11 +99,51 @@ fn check_rejects_a_file_that_is_not_utf8() {
     assert_rejected(&out, "cannot read");
 }
 
+fn run(name: &str, contents: &[u8]) -> Output {
+    let path = source_file(name, contents);
+    rivet(&["run", path.to_str().expect("temp path is not UTF-8")])
+}
+
 #[test]
-fn run_fails_instead_of_pretending_to_execute() {
-    let path = source_file("run.rivet", b"print 1\n");
-    let out = rivet(&["run", path.to_str().unwrap()]);
-    assert_rejected(&out, "not implemented");
+fn run_executes_a_program() {
+    let out = run("hello.rivet", b"let x = 6\nprint x * 7\n");
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
+    assert_eq!(stdout(&out), "42\n");
+    assert_eq!(stderr(&out), "");
+}
+
+#[test]
+fn run_executes_nothing_if_the_program_does_not_check() {
+    let out = run("untyped.rivet", b"print 1\nprint nope\n");
+    assert_rejected(&out, "error[name]: cannot find name 'nope'");
+}
+
+#[test]
+fn run_reports_runtime_errors_after_earlier_output() {
+    let out = run("divide.rivet", b"print 1\nprint 1 / 0\n");
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(stdout(&out), "1\n");
+    assert!(stderr(&out).contains("error[runtime]: division by zero"));
+    assert!(stderr(&out).contains("divide.rivet:2:7"));
+}
+
+#[test]
+fn check_reports_type_errors_without_running() {
+    let out = check("types.rivet", b"print 1\nif 2 {}\n");
+    assert_rejected(&out, "error[type]: expected bool, found i32");
+}
+
+#[test]
+fn run_handles_the_deepest_accepted_program() {
+    let source = format!(
+        "{}print 1{}{}",
+        "if true {".repeat(128),
+        "+1".repeat(512),
+        "}".repeat(128)
+    );
+    let out = run("deepest.rivet", source.as_bytes());
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
+    assert_eq!(stdout(&out), "513\n");
 }
 
 #[test]
@@ -117,4 +157,12 @@ fn version_subcommand_matches_version_flag() {
 #[test]
 fn usage_errors_exit_with_code_2() {
     assert_eq!(rivet(&["check"]).status.code(), Some(2));
+}
+
+#[test]
+fn the_example_program_runs() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/hello.rivet");
+    let out = rivet(&["run", path]);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
+    assert_eq!(stdout(&out), "hello\n");
 }

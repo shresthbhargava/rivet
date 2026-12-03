@@ -23,10 +23,10 @@ cargo test --workspace --locked
 
 - Keep each change small and focused.
 - Every bug fix comes with a test that fails without it.
-- A change to accepted syntax or behavior updates `docs/STATUS.md` and
-  `CHANGELOG.md` in the same change.
-- The lexer and parser must return errors, never panic, whatever the input. Any
-  new recursion needs a depth bound.
+- A change to accepted syntax or behavior updates `docs/STATUS.md`,
+  `docs/semantics.md` and `CHANGELOG.md` in the same change.
+- Lexer, parser, checker and interpreter must return errors, never panic,
+  whatever the input. Any new recursion needs a depth bound.
 - Report source errors as a `Diagnostic` with the span of the offending text,
   not as a string.
 - Every syntax tree node has a span. A new node type needs a case in
@@ -45,4 +45,6 @@ workspace root is not a package.
 
 ## Licensing
 
-No license has been chosen yet. Until one is, ask before contributing code.
+Rivet is licensed under MIT OR Apache-2.0. Unless you state otherwise, any
+contribution you intentionally submit for inclusion is dual licensed the same
+way, without additional terms or conditions.

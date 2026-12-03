@@ -5,8 +5,6 @@
 unmaintained = "workspace"
 
 [licenses]
-# Unpublished workspace crates have no license yet; see README.
-private = { ignore = true }
 allow = [
     "MIT",
     "Apache-2.0",

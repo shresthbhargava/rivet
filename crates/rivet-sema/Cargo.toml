@@ -1,0 +1,10 @@
+[package]
+name = "rivet-sema"
+version = "0.1.0"
+edition = "2021"
+description = "Name resolution and type checking for Rivet"
+publish = false
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+rivet-parser = { path = "../rivet-parser" }

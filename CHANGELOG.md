@@ -4,6 +4,22 @@ Rivet has made no release. Versions below 1.0 carry no compatibility promise.
 
 ## [Unreleased]
 
+### Added (execution)
+
+- `rivet run <file>` executes programs.
+- Name resolution, block scoping and static type checking, specified in
+  `docs/semantics.md`.
+- `name`, `type` and `runtime` diagnostic categories.
+- Dual license: MIT or Apache-2.0.
+
+### Changed (execution; may reject input that used to be accepted)
+
+- `rivet check` now reports name and type errors, not only syntax errors, and
+  prints `OK` instead of `syntax OK`.
+- Rejected: unknown or redeclared names, type mismatches, `f64` and unknown type
+  names, member access, chained comparisons, and literals that do not fit their
+  type.
+
 ### Added
 
 - `rivet check <file>` reads, tokenizes and parses a file, and exits non-zero on
@@ -26,7 +42,7 @@ Rivet has made no release. Versions below 1.0 carry no compatibility promise.
 - Nesting is limited to 128 levels and expressions to 512 binary operators.
 - Integer literals may be as large as `i64::MAX` (was `i32::MAX`).
 - The binary is named `rivet` (was `rivet-cli`).
-- `rivet run` fails with "not implemented" instead of reporting success.
+- `rivet run` no longer reports success without executing anything.
 
 ### Added (unary)
 

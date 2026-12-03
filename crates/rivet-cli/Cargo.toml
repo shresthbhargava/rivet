@@ -4,11 +4,14 @@ version = "0.1.0"
 edition = "2021"
 description = "CLI for the Rivet AI-native programming language"
 publish = false
+license = "MIT OR Apache-2.0"
 
 [[bin]]
 name = "rivet"
 path = "src/main.rs"
 
 [dependencies]
+rivet-interp = { path = "../rivet-interp" }
 rivet-parser = { path = "../rivet-parser" }
+rivet-sema = { path = "../rivet-sema" }
 clap = { version = "4", features = ["derive"] }

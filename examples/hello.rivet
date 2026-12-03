@@ -1,0 +1,9 @@
+# Comments start with '#'.
+let limit: i32 = 10
+const greeting = "hello"
+
+if limit > 5 {
+    print greeting
+} else {
+    print limit * 2
+}

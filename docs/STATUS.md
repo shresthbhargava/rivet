@@ -10,17 +10,16 @@ behavior it covers.
 | Lexer | Implemented for the grammar below; recovers from errors |
 | Parser | Implemented for the grammar below; recovers from errors |
 | Syntax tree | Implemented; every node has a source span |
-| Diagnostics | Lexical and syntax errors, with source lines |
-| Name resolution and scopes | Not implemented |
-| Type checking | Not implemented; annotations are recorded and ignored |
-| Interpreter and runtime | Not implemented |
+| Diagnostics | Lexical, syntax, name, type and runtime errors, with source lines |
+| Name resolution and scopes | Implemented; see [semantics.md](semantics.md) |
+| Type checking | Implemented for `i32`, `i64`, `bool`, `string`; no `f64` |
+| Interpreter | Implemented; tree-walking |
 | Functions, loops, assignment | Not implemented |
 | Agents, budgets, capabilities | Not in the grammar; see [design/agents.md](design/agents.md) |
 | `belief<T>`, provenance | Not implemented, no syntax |
 | AI integration | Not implemented |
 
-The type system that is planned but not yet implemented is recorded in
-[design/types.md](design/types.md).
+Names, types and execution are specified in [semantics.md](semantics.md).
 
 ## Lexical rules
 
@@ -28,8 +27,8 @@ The type system that is planned but not yet implemented is recorded in
 - `#` starts a comment that runs to the end of the line.
 - Identifiers start with a letter or `_`, followed by letters, digits or `_`.
   Non-ASCII letters are allowed.
-- Integers are ASCII digits, at most `9223372036854775807`. Whether a literal
-  fits a narrower type is not checked yet.
+- Integers are ASCII digits, at most `9223372036854775807`. The type checker
+  rejects a literal that does not fit its type.
 - Strings use double quotes, may span lines, and support `\n`, `\t`, `\\` and `\"`.
 - Keywords: `const`, `else`, `false`, `if`, `let`, `print`, `true`.
 - Reserved for later, with no syntax today: `agent`, `behavior`, `message`, `on`,
@@ -122,7 +121,8 @@ error[syntax]: expected end of statement, got '('
   |    ^
 ```
 
-- Categories: `lexical` and `syntax`.
+- Categories: `lexical`, `syntax`, `limit`, `name`, `type` and `runtime`.
+- Name and type errors are reported only once the file has no syntax errors.
 - Lines and columns start at 1. A column counts Unicode characters, not bytes; a
   tab counts as one. Lines end at `\n`.
 - Characters wider than one terminal cell, such as many CJK characters and emoji,
@@ -141,10 +141,10 @@ caused only by an already reported lexical error is suppressed.
 - Blocks, parentheses and unary `-` may nest at most 128 levels in total. Going
   over is reported as `error[limit]: maximum expression nesting exceeded`.
 - One expression may contain at most 512 binary operators.
-- The parser recurses once per nesting level. A debug build needs about 9 KB of
-  stack per block level, so `rivet` runs on an 8 MiB thread. Release builds need
-  far less. Code that calls the `rivet-parser` library on a small thread must
-  give it a comparable stack.
+- The parser, checker and interpreter are recursive. A debug build of the parser
+  needs about 9 KB of stack per block level, so `rivet` runs on an 8 MiB thread.
+  Release builds need far less. Code that calls these libraries on a small thread
+  must give it a comparable stack.
 
 ## Unary minus
 
@@ -161,11 +161,11 @@ let x =
     -1
 ```
 
-Negating the literal `9223372036854775808` (the smallest `i64`) is not possible:
+Writing the smallest `i64` as `-9223372036854775808` is not possible:
 the literal is rejected as too large before the minus is applied.
 
 ## Known limitations
 
 - No `!`, `&&`, `||`, floating-point literals, unit values or `else if`.
-- Comparisons chain: `1 < 2 < 3` parses as `(1 < 2) < 3`.
+- `1 < 2 < 3` parses as `(1 < 2) < 3` and is then rejected by the type checker.
 - `a.b.c` and `(a).b` are rejected.
